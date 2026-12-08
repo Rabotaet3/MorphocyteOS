@@ -11,40 +11,74 @@ fn key(value: &str) -> String {
     for byte in value.bytes() { hash=(hash^u64::from(byte)).wrapping_mul(0x100000001b3); }
     format!("{hash:016x}")
 }
-fn asset(root: &Path, profile: &Profile, kind: &str) -> Result<PathBuf> {
-    let field=if kind=="geosite" {"Geositeurl"} else {"Geoipurl"};
-    let default=format!("https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/{kind}.dat");
-    let source=profile.data["morphocyte-routing"][field].as_str().filter(|s| !s.is_empty()).unwrap_or(&default);
-    let mut uri=url::Url::parse(source).map_err(|_| problem("Некорректный адрес геобазы."))?;
-    let allowed=|uri:&url::Url| uri.scheme()=="https" && uri.host_str().is_some() && uri.username().is_empty() && uri.password().is_none();
-    if !allowed(&uri) { return Err(problem("Для геобазы нужен HTTPS-адрес без логина и пароля.")); }
-    let path=root.join("Geo").join(format!("{}-{kind}.dat",key(source)));
-    let _guard=DOWNLOAD.lock().map_err(|_| problem("Загрузка геобазы прервана."))?;
-    if let Ok(mut file)=fs::File::open(&path)
-        && file.metadata().is_ok_and(|m|valid_container(&mut file,m.len()).is_ok()) {return Ok(path);}
-    // No subscription headers or device IDs are sent to asset hosts.
-    let agent=http_agent(Duration::from_secs(40));
-    let deadline=std::time::Instant::now()+Duration::from_secs(40);
-    for _ in 0..6 {
-        let remaining=deadline.saturating_duration_since(std::time::Instant::now());
-        if remaining.is_zero(){return Err(problem("Загрузка геобазы превысила 40 секунд."));}
-        let response=agent.get(uri.as_str()).config().http_status_as_error(false).timeout_global(Some(remaining)).build().call()
-            .map_err(|_| problem(format!("Не удалось загрузить {kind}.dat. Проверь доступ к серверу геобазы.")))?;
-        if response.status().is_redirection() {
-            let location=response.headers().get("location").and_then(|v|v.to_str().ok()).filter(|s|!s.is_empty())
-                .ok_or_else(||problem("Сервер геобазы не указал адрес перенаправления."))?;
-            uri=uri.join(location)?;
-            if !allowed(&uri) { return Err(problem("Небезопасное перенаправление геобазы.")); }
-            continue;
-        }
-        if !response.status().is_success() { return Err(problem(format!("Сервер геобазы вернул HTTP {}.",response.status().as_u16()))); }
-        let mut bytes=Vec::new();
-        response.into_body().into_reader().take(MAX_ASSET+1).read_to_end(&mut bytes)?;
-        valid_container(&mut Cursor::new(&bytes),bytes.len() as u64)?;
-        super::storage::save_file(&path,&bytes)?;
-        return Ok(path);
+fn valid_asset(path:&Path)->bool {
+    fs::File::open(path).ok().is_some_and(|mut file|
+        file.metadata().is_ok_and(|metadata|valid_container(&mut file,metadata.len()).is_ok()))
+}
+fn allowed_source(uri:&url::Url)->bool {
+    uri.scheme()=="https" && uri.host_str().is_some() && uri.username().is_empty() && uri.password().is_none()
+}
+#[derive(Debug)]
+struct DownloadError {kind:String,cause:Box<dyn std::error::Error+Send+Sync>}
+impl std::fmt::Display for DownloadError {
+    fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result {
+        write!(f,"Не удалось загрузить {}.dat. Проверь доступ к серверу геобазы.",self.kind)
     }
-    Err(problem("Слишком много перенаправлений геобазы."))
+}
+impl std::error::Error for DownloadError {
+    fn source(&self)->Option<&(dyn std::error::Error+'static)>{Some(self.cause.as_ref())}
+}
+fn download(mut uri:url::Url,kind:&str)->Result<Vec<u8>> {
+    #[cfg(test)]
+    if std::env::var_os("ATLAS_CHECK_GEO_OFFLINE").is_some(){return Err(problem("Geo download disabled by the offline test."));}
+    let result=(||->Result<Vec<u8>> {
+        // Asset requests never carry subscription headers or a device ID.
+        let agent=http_agent(Duration::from_secs(40));
+        let deadline=std::time::Instant::now()+Duration::from_secs(40);
+        for _ in 0..6 {
+            let remaining=deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero(){return Err(problem("Загрузка геобазы превысила 40 секунд."));}
+            let response=agent.get(uri.as_str()).config().http_status_as_error(false).timeout_global(Some(remaining)).build().call()?;
+            if response.status().is_redirection() {
+                let location=response.headers().get("location").and_then(|v|v.to_str().ok()).filter(|s|!s.is_empty())
+                    .ok_or_else(||problem("Сервер геобазы не указал адрес перенаправления."))?;
+                uri=uri.join(location)?;
+                if !allowed_source(&uri){return Err(problem("Небезопасное перенаправление геобазы."));}
+                continue;
+            }
+            if !response.status().is_success(){return Err(problem(format!("Сервер геобазы вернул HTTP {}.",response.status().as_u16())));}
+            let mut bytes=Vec::new();
+            response.into_body().into_reader().take(MAX_ASSET+1).read_to_end(&mut bytes)?;
+            return Ok(bytes);
+        }
+        Err(problem("Слишком много перенаправлений геобазы."))
+    })();
+    result.map_err(|cause|Box::new(DownloadError{kind:kind.to_owned(),cause}) as Box<dyn std::error::Error+Send+Sync>)
+}
+fn asset(root:&Path,profile:&Profile,kind:&str)->Result<PathBuf> {
+    asset_with(root,profile,kind,download)
+}
+fn asset_with(root:&Path,profile:&Profile,kind:&str,fetch:impl FnOnce(url::Url,&str)->Result<Vec<u8>>)->Result<PathBuf> {
+    if !matches!(kind,"geosite"|"geoip"){return Err(problem("Неизвестный вид геобазы."));}
+    let field=if kind=="geosite" {"Geositeurl"}else{"Geoipurl"};
+    let default=format!("https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/{kind}.dat");
+    let source=profile.data["morphocyte-routing"][field].as_str().filter(|s|!s.is_empty()).unwrap_or(&default);
+    let uri=url::Url::parse(source).map_err(|_|problem("Некорректный адрес геобазы."))?;
+    if !allowed_source(&uri){return Err(problem("Для геобазы нужен HTTPS-адрес без логина и пароля."));}
+    let path=root.join("Geo").join(format!("{}-{kind}.dat",key(source)));
+    if valid_asset(&path){return Ok(path);}
+    // The standard snapshot ships beside the cores. Custom provider sources
+    // must keep their own data and must never silently use this default.
+    if source==default {
+        let bundled=root.join("ThirdPartySource/Geo").join(format!("{kind}.dat"));
+        if valid_asset(&bundled){return Ok(bundled);}
+    }
+    let _guard=DOWNLOAD.lock().map_err(|_|problem("Загрузка геобазы прервана."))?;
+    if valid_asset(&path){return Ok(path);}
+    let bytes=fetch(uri,kind)?;
+    valid_container(&mut Cursor::new(&bytes),bytes.len() as u64)?;
+    super::storage::save_file(&path,&bytes)?;
+    Ok(path)
 }
 fn varint(bytes:&[u8], at:&mut usize) -> Result<u64> {
     let mut value=0u64;
@@ -213,5 +247,79 @@ mod tests {
         assert_eq!(extract(&path,"geosite","google").unwrap(),vec![json!({"domain_suffix":["example.test"]})]);
         assert!(extract(&path,"geosite","missing").is_err());assert!(extract(&path,"geosite","google@cn").is_err());
         fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod bundled_tests {
+    use super::*;
+    fn root()->PathBuf {
+        let path=std::env::temp_dir().join(format!("atlas-bundled-geo-{}",super::super::random_token().unwrap()));
+        fs::create_dir_all(&path).unwrap();path
+    }
+    fn dataset()->Vec<u8> {
+        let domain=[8,2,18,6,b'a',b'.',b't',b'e',b's',b't'];
+        let mut section=vec![10,6];section.extend(b"GOOGLE");section.extend([18,domain.len() as u8]);section.extend(domain);
+        let mut bytes=vec![10,section.len() as u8];bytes.extend(section);bytes
+    }
+    fn put_bundle(root:&Path,bytes:&[u8])->PathBuf {
+        let folder=root.join("ThirdPartySource/Geo");fs::create_dir_all(&folder).unwrap();
+        let path=folder.join("geosite.dat");fs::write(&path,bytes).unwrap();path
+    }
+    #[test]
+    fn fresh_install_can_resolve_standard_geosite_with_the_network_offline() {
+        let root=root();let bundled=put_bundle(&root,&dataset());let profile=Profile{data:json!({})};
+        let resolved=asset_with(&root,&profile,"geosite",|_,_|Err(problem("network is offline"))).unwrap();
+        assert_eq!(resolved,bundled);assert!(!root.join("Geo").exists());
+        assert_eq!(extract(&resolved,"geosite","google").unwrap(),vec![json!({"domain_suffix":["a.test"]})]);
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn valid_local_cache_avoids_network_and_missing_bundle() {
+        let root=root();let profile=Profile{data:json!({})};let expected=root.join("Geo/0cb8103491e099db-geosite.dat");fs::create_dir_all(expected.parent().unwrap()).unwrap();fs::write(&expected,dataset()).unwrap();
+        assert_eq!(asset_with(&root,&profile,"geosite",|_,_|panic!("cached data must not be downloaded")).unwrap(),expected);
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn custom_provider_database_is_not_replaced_by_the_standard_bundle() {
+        let root=root();put_bundle(&root,&dataset());let profile=Profile{data:json!({"morphocyte-routing":{"Geositeurl":"https://geo.example.test/custom.dat"}})};
+        let result=asset_with(&root,&profile,"geosite",|uri,_|{assert_eq!(uri.host_str(),Some("geo.example.test"));Err(problem("offline custom source"))});
+        assert!(result.is_err());assert!(!root.join("Geo").exists());fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn corrupt_bundle_uses_a_validated_download_and_does_not_cache_html() {
+        let root=root();put_bundle(&root,b"<html>bad proxy response</html>");let profile=Profile{data:json!({})};
+        assert!(asset_with(&root,&profile,"geosite",|_,_|Ok(b"<html>not a database</html>".to_vec())).is_err());
+        assert!(!root.join("Geo").exists());
+        let path=asset_with(&root,&profile,"geosite",|_,_|Ok(dataset())).unwrap();assert_eq!(path,root.join("Geo/0cb8103491e099db-geosite.dat"));
+        assert!(valid_asset(&path));fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn corrupt_cache_can_use_the_standard_bundle_without_network() {
+        let root=root();let bundled=put_bundle(&root,&dataset());let cache=root.join("Geo/0cb8103491e099db-geosite.dat");
+        fs::create_dir_all(cache.parent().unwrap()).unwrap();fs::write(&cache,b"<html>not a database</html>").unwrap();
+        let profile=Profile{data:json!({})};assert_eq!(asset_with(&root,&profile,"geosite",|_,_|panic!("standard bundle must be enough")).unwrap(),bundled);
+        assert_eq!(fs::read(&cache).unwrap(),b"<html>not a database</html>");fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn standard_geoip_bundle_is_also_usable_offline() {
+        let root=root();let folder=root.join("ThirdPartySource/Geo");fs::create_dir_all(&folder).unwrap();
+        let cidr=[10,4,10,0,0,0,16,8];let mut entry=vec![10,7];entry.extend(b"PRIVATE");entry.extend([18,cidr.len() as u8]);entry.extend(cidr);
+        let mut data=vec![10,entry.len() as u8];data.extend(entry);let bundled=folder.join("geoip.dat");fs::write(&bundled,data).unwrap();
+        let profile=Profile{data:json!({})};let path=asset_with(&root,&profile,"geoip",|_,_|Err(problem("offline"))).unwrap();
+        assert_eq!(path,bundled);assert_eq!(extract(&path,"geoip","private").unwrap(),vec![json!({"ip_cidr":["10.0.0.0/8"]})]);fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn unsafe_source_is_rejected_before_a_bundle_or_download_is_used() {
+        let root=root();put_bundle(&root,&dataset());let profile=Profile{data:json!({"morphocyte-routing":{"Geositeurl":"http://example.test/geosite.dat"}})};
+        assert!(asset_with(&root,&profile,"geosite",|_,_|panic!("unsafe source must not be fetched")).is_err());
+        assert!(asset_with(&root,&profile,"../geosite",|_,_|panic!("unknown kind must not be fetched")).is_err());fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn socket_exhaustion_remains_typed_and_diagnostics_do_not_reveal_urls() {
+        let error=DownloadError{kind:"geosite".into(),cause:std::io::Error::from_raw_os_error(10055).into()};
+        assert!(super::super::socket_exhausted(&error));assert!(super::super::error_message(&error).contains("10055"));
+        let error=DownloadError{kind:"geosite".into(),cause:problem("https://example.test/secret?token=private")};
+        assert!(!error.to_string().contains("secret"));assert!(!error.to_string().contains("private"));
     }
 }

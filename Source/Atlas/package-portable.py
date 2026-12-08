@@ -1,6 +1,7 @@
 from pathlib import Path
 from hashlib import file_digest
 import os
+import json
 import re
 import shutil
 import subprocess
@@ -15,6 +16,26 @@ if version is None:
     sys.exit("Use a versioned build directory, such as dist-0.2.2.")
 
 native = bool(version[1])
+if native:
+    geo = directory / "backend/ThirdPartySource/Geo"
+    try:
+        snapshot = json.loads((geo / "snapshot.json").read_text(encoding="utf-8"))
+        if snapshot.get("schema") != 1 or snapshot.get("repository") != "Loyalsoldier/v2ray-rules-dat":
+            raise ValueError("unexpected standard geodata source")
+        for kind in ("geosite", "geoip"):
+            record = snapshot["assets"][kind]
+            source = f"https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/{kind}.dat"
+            path = geo / (kind + ".dat")
+            if record["source"] != source or not 0 < record["size"] <= 64 * 1024 * 1024 or path.stat().st_size != record["size"]:
+                raise ValueError("invalid geodata size or source: " + kind)
+            with path.open("rb") as binary:
+                if file_digest(binary, "sha256").hexdigest() != record["sha256"]:
+                    raise ValueError("geodata SHA-256 mismatch: " + kind)
+        for name in ("LICENSE.txt", "UPSTREAM-README.md"):
+            if not (geo / name).is_file():
+                raise ValueError("missing geodata notice: " + name)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        sys.exit("Standard geodata is missing or invalid; use backend assets from the matching complete build. " + str(error))
 paths = [
     directory / "MorphocyteAtlas.exe",
     directory / "WebView2Loader.dll",
