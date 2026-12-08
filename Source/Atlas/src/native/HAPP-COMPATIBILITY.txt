@@ -1,0 +1,5 @@
+Local Happ link compatibility. Independent Rust implementation using Windows CNG RSA and RFC 8439 ChaCha20-Poly1305.
+Wire-format reference and published compatibility key data: https://github.com/KernelEditor/HappDecrypt
+Key table Git blob: 2bbbbfe49b46be878ba03ffcddb76cff0f5b13cb
+No reference Python code or Python runtime is included.
+Independent OpenSSL-generated test vectors use example.test only.

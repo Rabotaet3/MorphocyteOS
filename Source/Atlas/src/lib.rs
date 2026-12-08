@@ -4,3 +4,5 @@ pub mod bridge;
 pub mod desktop;
 #[cfg(all(windows, feature = "native-router"))]
 pub mod native;
+
+pub mod ipc;

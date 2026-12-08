@@ -126,14 +126,17 @@ fn suspend_webview(view: &wry::WebView) {
     }
 }
 
+#[cfg(feature = "native-router")]
+fn pause_interface(view:&wry::WebView,poll:&Cell<Option<Instant>>) {
+    let _=view.evaluate_script("window.atlasHidden?.()");
+    if view.set_visible(false).is_ok(){suspend_webview(view);}
+    poll.set(Some(Instant::now()+TRAY_POLL_INTERVAL));
+}
+
 fn park_window(window: &Window, _view: &wry::WebView, _tray_poll: &Cell<Option<Instant>>) {
     window.set_visible(false);
     #[cfg(feature = "native-router")]
-    {
-        let _ = _view.evaluate_script("window.atlasHidden?.()");
-        if _view.set_visible(false).is_ok() { suspend_webview(_view); }
-        _tray_poll.set(Some(Instant::now() + TRAY_POLL_INTERVAL));
-    }
+    pause_interface(_view,_tray_poll);
 }
 
 fn show_initial_window(window: &Window, view: &wry::WebView, startup: &mut bool, tray_available: bool,
@@ -255,11 +258,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_url("atlas://localhost/")
         .with_navigation_handler(|destination| matches!(destination.as_str(), "http://atlas.localhost/" | "atlas://localhost/"))
         .with_ipc_handler(move |request| {
-            if request.body().len() > 65_536 {
-                return;
-            }
-            if let Ok(value) = serde_json::from_str(request.body()) {
-                let _ = handler.send_event(AppEvent::Command(value));
+            match morphocyte_atlas::ipc::decode(request.body()) {
+                Ok(value) => {let _ = handler.send_event(AppEvent::Command(value));}
+                Err(reply) => {let _ = handler.send_event(AppEvent::Reply(reply));}
             }
         })
         .build(&window)?;
@@ -363,9 +364,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         match event {
             Event::WindowEvent { event: WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }, .. }
                 if reveal_at.is_none() && closing.is_none() => {
+                #[cfg(feature = "native-router")]
+                if window.is_minimized() && tray_poll.get().is_none() {
+                    pause_interface(&view,&tray_poll);
+                } else if !window.is_minimized() && window.is_visible() && tray_poll.replace(None).is_some() {
+                    let _=view.set_visible(true);
+                    let _=view.evaluate_script("window.atlasShown?.()");
+                }
                 placement.capture(&window);
                 save_placement_at = (placement != stored_placement).then(|| Instant::now() + Duration::from_millis(300));
-                if let Some(deadline) = save_placement_at { *control_flow = ControlFlow::WaitUntil(deadline); }
+                *control_flow=[save_placement_at,tray_poll.get()].into_iter().flatten().min()
+                    .map_or(ControlFlow::Wait,ControlFlow::WaitUntil);
             }
             Event::UserEvent(AppEvent::Command(Value::String(command))) => match command.as_str() {
                 "ui-ready" if closing.is_none() && reveal_at.take().is_some() => {

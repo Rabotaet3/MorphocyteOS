@@ -1,3 +1,10 @@
+mod diagnostics;
+mod recovery;
+mod tunnel;
+mod happ;
+mod sources;
+mod compat;
+mod geo;
 mod endpoint_probe;
 mod profile;
 mod processes;
@@ -19,15 +26,19 @@ fn problem(message: impl Into<String>) -> Box<dyn std::error::Error + Send + Syn
 
 const SOCKET_RESOURCES: &str = "Windows не хватило ресурсов для открытия сетевого соединения (10055). Повтори попытку позже.";
 
-fn socket_exhausted(error: &(dyn std::error::Error + 'static)) -> bool {
-    if let Some(ureq::Error::Io(inner)) = error.downcast_ref::<ureq::Error>() {
-        return socket_exhausted(inner);
-    }
-    if let Some(inner) = error.downcast_ref::<io::Error>() {
-        return inner.raw_os_error() == Some(10055) || inner.get_ref().is_some_and(|cause| socket_exhausted(cause));
-    }
-    if let Some(inner) = error.downcast_ref::<windows::core::Error>() {
-        return inner.code() == windows::core::HRESULT::from_win32(10055);
+fn socket_exhausted(mut error:&(dyn std::error::Error+'static))->bool {
+    // Keep typed resource errors through core/startup wrappers, with a bound
+    // against malformed cyclic Error::source implementations.
+    for _ in 0..16 {
+        if let Some(ureq::Error::Io(inner))=error.downcast_ref::<ureq::Error>(){error=inner;continue;}
+        if let Some(inner)=error.downcast_ref::<io::Error>() {
+            if inner.raw_os_error()==Some(10055){return true;}
+            if let Some(source)=inner.get_ref(){error=source;continue;}
+        }
+        if let Some(inner)=error.downcast_ref::<windows::core::Error>() {
+            if inner.code()==windows::core::HRESULT::from_win32(10055){return true;}
+        }
+        let Some(source)=error.source() else{return false;};error=source;
     }
     false
 }
@@ -111,7 +122,12 @@ impl Backend {
                 router.connect_on_startup();
             }
             if let Ok(router) = &mut state { router.refresh_on_startup(); }
-            for request in receiver {
+            loop {
+                let request = match receiver.recv_timeout(Duration::from_secs(1)) {
+                    Ok(request) => request,
+                    Err(mpsc::RecvTimeoutError::Timeout) => { if let Ok(router) = &mut state { router.maintain(); } continue; }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                };
                 let shutdown = request["op"] == "shutdown";
                 let result = match &mut state {
                     Ok(router) => router.execute(&request),
@@ -122,6 +138,7 @@ impl Backend {
                     Err(error) => reply(failed(&request, &error_message(error.as_ref()))),
                 }
                 if shutdown { break; }
+                if let Ok(router) = &mut state { router.maintain(); }
             }
         });
         Self { sender }

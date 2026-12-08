@@ -91,7 +91,7 @@ for old, new in {
     'Подключение из Москвы к серверу в Амстердаме.': 'Схема выбранного сервера. Положение устройства условное.',
     "<b>Подписка</b><small>12,8 из 100 ГБ · до 18 декабря</small>": '<b>Подписка</b><small data-home-subscription>Нет подписки</small>',
     'Подписка · 12,8 из 100 ГБ': 'Подписка',
-    '<b>Моя подписка</b><small data-subscription-updated>Обновлена сегодня в 21:40</small>': '<b data-subscription-name>Моя подписка</b><small data-subscription-updated>Подписка не добавлена</small>',
+    '<b>Моя подписка</b><small data-subscription-updated>Обновлена сегодня в 21:40</small>': '<b data-subscription-name>Моя подписка</b><label class="a-source-library" hidden>Профиль <select class="a-input" data-source-library aria-label="Сохранённые профили"></select></label><small data-subscription-updated>Подписка не добавлена</small>',
     '<small>12,8 ГБ / 100 ГБ</small>': '<small data-usage-label></small><button type="button" class="a-button cursor-interaction" data-source>Ссылка</button>',
     'value="12.8" max="100" aria-label="Использовано 12,8 ГБ из 100 ГБ"': 'value="0" max="100" aria-label="Использование трафика"',
     '<span>Действует до 18 декабря</span><span>Использовано 12,8 ГБ из 100 ГБ</span>': '<span data-subscription-expiry></span><span data-subscription-announcement></span>',

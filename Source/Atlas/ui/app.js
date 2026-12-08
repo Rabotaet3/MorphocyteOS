@@ -99,10 +99,13 @@
   let requestId = 0;
   function rpc(op, args = {}) {
     if (!window.ipc) return Promise.reject(new Error("Открой приложение Морфоцит OS."));
+    if (op === "subscription_save" && new TextEncoder().encode(args.url ?? "").byteLength > 8 * 1024 * 1024)
+      return Promise.reject(new Error("Профиль превышает допустимый размер 8 МБ."));
     return new Promise((resolve, reject) => {
       const id = ++requestId;
       requests.set(id, { resolve, reject });
-      native({ id, op, ...args });
+      try {native({ ...args, id, op });}
+      catch (error) {requests.delete(id);reject(error);}
     });
   }
   window.atlasReply = reply => {
@@ -533,6 +536,7 @@
         remove.type = "button";
         remove.dataset.removeRule = String(index);
         remove.setAttribute("aria-label", "Удалить " + rule.value);
+        if (rule.locked) {enabled.disabled=true;select.disabled=true;remove.hidden=true;}
         row.append(enabled, description, select, remove);
         rows.push(row);
       }
@@ -613,7 +617,7 @@
     const power = $("[data-power]");
     power.disabled = updating || (!snapshot?.ready && !tracked);
     power.querySelector("span").textContent = operation?.control === "power" ? operation.button :
-      tracked ? "Остановить" : "Подключить";
+      snapshot?.reconnecting ? "Остановить восстановление" : tracked ? "Остановить" : "Подключить";
     power.title = snapshot?.requiresElevation && !tracked ? "Подключить с разрешения администратора Windows" : "";
     setBusy(power, operation?.control === "power");
     const restart = $("[data-restart]");
@@ -628,6 +632,8 @@
     $("[data-tunnel-caption]").textContent = operation?.control === "tunnel" ? operation.button : "TUN";
     tunnel.title = "Выключено — через VPN только по правилам. Включено — остальной трафик тоже через VPN.";
     renderPickerControl();
+    const library=$("[data-source-library]");
+    if (library) library.disabled=busy || updating || Boolean(snapshot?.pingRunning || snapshot?.speedRunning);
     for (const refresh of all("[data-refresh]")) {
       refresh.disabled = updating || snapshot?.subscriptionRefreshing;
       setBusy(refresh, operation?.control === "refresh" || snapshot?.subscriptionRefreshing);
@@ -715,6 +721,14 @@
     $("[data-update-offer-text]").textContent = value.atlasUpdate ? "Доступна версия " + value.atlasUpdate : "";
     $("[data-update-open]").hidden = !value.atlasUpdate;
     if (updateDialog.open && updateDialog.dataset.release) renderUpdateProgress(value);
+    const library = $("[data-source-library]");
+    if (library) {
+      const entries=value.sources ?? [];
+      library.closest("label").hidden=entries.length<2;
+      if (JSON.stringify(old?.sources)!==JSON.stringify(entries)) library.replaceChildren(...entries.map(entry=>new Option(entry.title,entry.id)));
+      library.value=value.sourceId ?? "";
+      library.disabled=Boolean(value.pingRunning || value.speedRunning || operation);
+    }
     const sub = value.subscription;
     const checkedAt = sub?.checkedAt != null ? new Date(sub.checkedAt) : null;
     $("[data-subscription-name]").textContent = sub?.title || "Моя подписка";
@@ -771,10 +785,8 @@
       return false;
     } finally {
       busy = false;
-      if (feedback) {
-        operation = null;
-        renderOperations();
-      }
+      if (feedback) operation = null;
+      renderOperations();
       void saveTheme();
     }
   }
@@ -819,7 +831,7 @@
       native("elevate");
       return;
     }
-    return command("power", {}, snapshot?.tracked
+    return command("power", {}, (snapshot?.tracked || snapshot?.reconnecting)
       ? { control: "power", message: "Останавливаю VPN…", button: "Остановка…" }
       : { control: "power", message: "Подключаю VPN…", button: "Запуск…" });
   }
@@ -870,6 +882,9 @@
   }
 
   const themePicker = $("[data-theme-choice]");
+  $("[data-source-library]")?.addEventListener("change", async event => {
+    await action(async () => install(await rpc("source_select",{sourceId:event.target.value})));
+  });
   const sourceDialog = $("[data-source-dialog]");
   const updateDialog = $("[data-update-dialog]");
   const updateInstall = $("[data-update-install]");
@@ -936,6 +951,34 @@
   const sourceStatus = $("[data-source-status]");
   let sourceReturn = null;
   let sourceLoad = null;
+  let sourcePayload = null;
+  function stageSourceText(value) {
+    const bytes=new TextEncoder().encode(value).byteLength;
+    if (bytes>8*1024*1024) {
+      sourcePayload=null;sourceInput.value="";
+      setSourceStatus("Профиль превышает допустимый размер 8 МБ.");return;
+    }
+    if (value.length<=4096) {sourcePayload=null;sourceInput.value=value;setSourceStatus("");return;}
+    sourcePayload=value;
+    sourceInput.value=value.slice(0,512)+"\n…";
+    sourceInput.scrollTop=0;
+    setSourceStatus("Большой профиль готов к импорту: "+Math.ceil(bytes/1024)+" КБ. Показано начало текста.");
+  }
+  sourceForm.addEventListener("reset",()=>{sourcePayload=null;});
+  sourceInput.addEventListener("paste",event=>{
+    const value=event.clipboardData?.getData("text/plain");
+    if (value!=null && (sourcePayload!=null || value.length>4096)) {
+      event.preventDefault();stageSourceText(value);
+    }
+  });
+  sourceInput.addEventListener("beforeinput",event=>{
+    if (sourcePayload!=null && event.inputType!=="insertFromPaste") {
+      sourcePayload=null;sourceInput.value="";setSourceStatus("");
+    }
+  });
+  sourceInput.addEventListener("input",()=>{
+    if (sourceInput.value.length>4096) stageSourceText(sourceInput.value);
+  });
   let savingSource = false;
   function setSourceStatus(text) {
     sourceStatus.hidden = !text;
@@ -977,7 +1020,7 @@
     event.preventDefault();
     if (sourceLoad || savingSource) return;
     if (busy) { setSourceStatus("Дождись завершения предыдущей операции."); return; }
-    const url = sourceInput.value.trim();
+    const url = (sourcePayload ?? sourceInput.value).trim();
     if (!url) { setSourceStatus("Вставь ссылку от провайдера."); sourceInput.focus(); return; }
     savingSource = sourceSave.disabled = true;
     sourceInput.readOnly = true;
@@ -1084,6 +1127,7 @@
       install(await rpc("apply"));
       if (state.page === "log") await loadConnections();
     }, { control: "apply", message: "Проверяю правила VPN…" });
+    else if (has("diagnostics-export")) command("diagnostics_export");
     else if (has("log-refresh")) action(loadConnections);
     else if (has("check-connection")) action(async () => {
       const result = await rpc("check");

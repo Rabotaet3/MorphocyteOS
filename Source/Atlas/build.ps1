@@ -81,6 +81,9 @@ try {
     }
     Copy-Item -LiteralPath .\ui\flags\LICENSE -Destination (Join-Path $backend 'Licenses\FlagIcons-MIT.txt') -Force
     Copy-Item -LiteralPath .\ui\fonts\NotoEmoji-LICENSE.txt -Destination (Join-Path $backend 'Licenses\NotoEmoji-OFL-1.1.txt') -Force
+    if ($native) {
+        Copy-Item -LiteralPath .\src\native\HAPP-COMPATIBILITY.txt -Destination (Join-Path $backend 'ThirdPartySource\HAPP-COMPATIBILITY.txt') -Force
+    }
 
     $localRust = Join-Path $PSScriptRoot '.tools\cargo\bin\cargo.exe'
     $llvm = Join-Path $PSScriptRoot '.tools\llvm-bin'
@@ -91,12 +94,13 @@ try {
         $rustlib = Join-Path $env:RUSTUP_HOME 'toolchains\stable-x86_64-pc-windows-gnu\lib\rustlib\x86_64-pc-windows-gnu\bin'
         $env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER = Join-Path $rustlib 'self-contained\ld.exe'
         $env:ATLAS_LLVM_BIN = $llvm
-        $env:PATH = "$llvm;$env:PATH"
+        $rustbin = Join-Path $env:RUSTUP_HOME 'toolchains\stable-x86_64-pc-windows-gnu\bin'
+        $env:PATH = "$rustbin;$llvm;$env:PATH"
         $env:RUSTFLAGS = '-C linker-flavor=ld -C link-self-contained=yes -C dlltool=llvm-dlltool.exe'
         $cargo = $localRust
         $lld = Join-Path $llvm 'ld.lld.exe'
         Copy-Item -LiteralPath (Join-Path $rustlib 'rust-lld.exe') -Destination $lld -Force
-        & $cargo rustc --release --locked --bin morphocyte-atlas @features -- -C "linker=$lld" -C linker-flavor=gnu-lld
+        & $cargo rustc --release --locked --bin morphocyte-atlas @features -- -C "linker=$lld" -C linker-flavor=ld.lld
     } else {
         $cargo = (Get-Command cargo.exe -ErrorAction Stop).Source
         & $cargo build --release --locked @features

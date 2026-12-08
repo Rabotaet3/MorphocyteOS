@@ -1,13 +1,13 @@
 <dialog class="a-subscription-dialog" aria-labelledby="atlas-subscription-title" data-source-dialog>
   <form data-source-form>
     <header>
-      <h2 id="atlas-subscription-title">Ссылка подписки</h2>
+      <h2 id="atlas-subscription-title">Добавить подписку или профиль</h2>
       <button class="a-icon" type="button" data-source-cancel aria-label="Закрыть">×</button>
     </header>
-    <label for="atlas-source-url">Ссылка от провайдера</label>
-    <input class="a-input" id="atlas-source-url" name="url" placeholder="https://" required maxlength="8192"
-      type="text" inputmode="url" autocomplete="off" spellcheck="false">
-    <p class="a-note">Правила и папки сохранятся. Если состав серверов изменится, активный VPN может переподключиться.</p>
+    <label for="atlas-source-url">Ссылка, JSON, YAML или Base64</label>
+    <textarea class="a-input" rows="5" id="atlas-source-url" name="url" placeholder="https://" required maxlength="8388608"
+      autocomplete="off" spellcheck="false"></textarea>
+    <p class="a-note">Каждая подписка хранится отдельно. При обновлении её правила сохраняются. Активный VPN может переподключиться.</p>
     <p data-source-status role="status" hidden></p>
     <footer>
       <button class="a-button" type="button" data-source-cancel>Отмена</button>
