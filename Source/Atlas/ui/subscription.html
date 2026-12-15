@@ -15,3 +15,20 @@
     </footer>
   </form>
 </dialog>
+
+<dialog class="a-subscription-dialog" aria-labelledby="atlas-remove-title" data-remove-dialog>
+  <form data-remove-form>
+    <header>
+      <h2 id="atlas-remove-title">Удалить сохранённый профиль?</h2>
+      <button class="a-icon" type="button" data-remove-cancel aria-label="Закрыть">×</button>
+    </header>
+    <label for="atlas-remove-choice">Профиль</label>
+    <select class="a-input" id="atlas-remove-choice" data-remove-choice required></select>
+    <p class="a-note">Морфоцит удалит локальную копию профиля и его правила. Исходный файл и подписка у провайдера сохранятся.</p>
+    <p data-remove-status role="status"></p>
+    <footer>
+      <button class="a-button" type="button" data-remove-cancel autofocus>Отмена</button>
+      <button class="a-button" type="submit" data-remove-confirm disabled>Удалить</button>
+    </footer>
+  </form>
+</dialog>

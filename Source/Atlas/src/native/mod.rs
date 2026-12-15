@@ -1,4 +1,5 @@
 mod diagnostics;
+mod journal;
 mod recovery;
 mod tunnel;
 mod happ;
@@ -10,6 +11,7 @@ mod profile;
 mod processes;
 mod router;
 mod runtime;
+mod session_files;
 mod speed;
 mod startup;
 mod storage;
@@ -113,7 +115,10 @@ impl Backend {
     pub fn start(window: isize, reply: impl Fn(Value) + Send + 'static) -> Self {
         let (sender, receiver) = mpsc::sync_channel::<Value>(8);
         std::thread::spawn(move || {
-            let mut state = root().map(|path| router::Router::load(path, window));
+            let mut state = root().map(|path| {
+                session_files::sweep(&path, std::time::SystemTime::now());
+                router::Router::load(path, window)
+            });
             let elevated_start = std::env::args().any(|arg| arg == "--connect-admin");
             let windows_logon = std::env::args().any(|arg| arg == "--startup");
             if let Ok(router) = &mut state

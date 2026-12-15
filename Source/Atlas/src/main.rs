@@ -127,9 +127,36 @@ fn suspend_webview(view: &wry::WebView) {
 }
 
 #[cfg(feature = "native-router")]
+fn webview_memory_target(view: &wry::WebView, hidden: bool) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+    };
+    use windows::core::Interface;
+    use wry::WebViewExtWindows;
+
+    // Older runtimes can still suspend without this optional interface.
+    if let Ok(core) = unsafe { view.controller().CoreWebView2() }
+        && let Ok(page) = core.cast::<ICoreWebView2_19>() {
+        let target = if hidden { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW }
+            else { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL };
+        let _ = unsafe { page.SetMemoryUsageTargetLevel(target) };
+    }
+}
+
+fn resume_interface(view: &wry::WebView) {
+    #[cfg(feature = "native-router")]
+    webview_memory_target(view, false);
+    let _ = view.set_visible(true);
+}
+
+#[cfg(feature = "native-router")]
 fn pause_interface(view:&wry::WebView,poll:&Cell<Option<Instant>>) {
     let _=view.evaluate_script("window.atlasHidden?.()");
-    if view.set_visible(false).is_ok(){suspend_webview(view);}
+    if view.set_visible(false).is_ok() {
+        webview_memory_target(view, true);
+        suspend_webview(view);
+    }
     poll.set(Some(Instant::now()+TRAY_POLL_INTERVAL));
 }
 
@@ -338,7 +365,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let ready = reveal_at.is_none();
         let restore = || {
             if ready {
-                if tray_poll.replace(None).is_some() { let _ = view.set_visible(true); }
+                if tray_poll.replace(None).is_some() { resume_interface(&view); }
                 window.set_visible(true);
                 window.set_minimized(false);
                 if !window.is_visible() {
@@ -368,7 +395,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if window.is_minimized() && tray_poll.get().is_none() {
                     pause_interface(&view,&tray_poll);
                 } else if !window.is_minimized() && window.is_visible() && tray_poll.replace(None).is_some() {
-                    let _=view.set_visible(true);
+                    resume_interface(&view);
                     let _=view.evaluate_script("window.atlasShown?.()");
                 }
                 placement.capture(&window);

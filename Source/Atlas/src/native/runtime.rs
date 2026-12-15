@@ -62,6 +62,7 @@ impl Engine {
 pub(crate) struct Session {
     engines: Vec<Engine>,
     directory: PathBuf,
+    lease: Option<fs::File>,
     controller: Controller,
     speed: Option<Channel>,
     probe: Option<Arc<Probe>>,
@@ -177,12 +178,7 @@ impl Probe {
 impl Drop for Session {
     fn drop(&mut self) {
         self.engines.clear();
-        if let Ok(entries) = fs::read_dir(&self.directory) {
-            for entry in entries.flatten().filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file())) {
-                let _ = fs::remove_file(entry.path());
-            }
-        }
-        let _ = fs::remove_dir(&self.directory);
+        super::session_files::remove(&self.directory, self.lease.take());
     }
 }
 
@@ -345,6 +341,51 @@ fn xray_link(source: &str) -> Result<Value> {
         outbound["morphocyte-fragment"] = fragment;
     }
     Ok(outbound)
+}
+
+// Titles are arbitrary provider text. Only report protocols actually present
+// in the outbound, and never display arbitrary strings from the settings.
+pub(super) fn xray_label(node: &Value) -> String {
+    fn label(outbound: &Value, json: bool) -> String {
+        let protocol = text(outbound, "protocol").to_ascii_lowercase();
+        let stream = &outbound["streamSettings"];
+        let mut parts = Vec::new();
+        if matches!(protocol.as_str(), "hysteria" | "hysteria2") {
+            let v2 = protocol == "hysteria2" || outbound["settings"]["version"] == 2
+                || stream["hysteriaSettings"]["version"] == 2;
+            parts.extend([if v2 {"HYSTERIA2"} else {"HYSTERIA"}, "QUIC"]);
+        } else if xray_peer(&protocol) {
+            parts.push(protocol.as_str());
+            let network = text(stream, "network");
+            match network {
+                "" | "raw" if !matches!(protocol.as_str(), "wireguard" | "masque") => parts.push("TCP"),
+                "tcp" | "ws" | "grpc" | "xhttp" | "httpupgrade" | "kcp" | "quic" => parts.push(network),
+                "splithttp" => parts.push("XHTTP"),
+                _ => {}
+            }
+        } else { parts.push("XRAY"); }
+        let security = text(stream, "security");
+        if matches!(security, "tls" | "reality") { parts.push(security); }
+        if json { parts.push("JSON"); }
+        parts.join(" / ").to_ascii_uppercase()
+    }
+    if let Some(link) = node["xray-link"].as_str() {
+        return xray_link(link).map(|o| label(&o,false)).unwrap_or_else(|_| "XRAY".into());
+    }
+    if let Some(value) = node.get("xray-outbound") {
+        return match value.as_str() {
+            Some(raw) => serde_json::from_str(raw).map(|v| label(&v,true)).unwrap_or_else(|_|"XRAY / JSON".into()),
+            None => label(value,true),
+        };
+    }
+    let Ok(config) = serde_json::from_str::<Value>(text(node,"xray-json")) else { return "XRAY / JSON".into() };
+    if !list(&config["routing"],"balancers").is_empty() { return "XRAY / АВТО / JSON".into(); }
+    let mut peers = list(&config,"outbounds").iter().filter(|o| !matches!(text(o,"protocol").to_ascii_lowercase().as_str(),
+        "direct" | "freedom" | "block" | "blackhole" | "loopback" | "dns"));
+    match (peers.next(), peers.next()) {
+        (Some(peer), None) => label(peer,true),
+        _ => "XRAY / JSON".into(),
+    }
 }
 
 pub(super) fn xray_peer(protocol: &str) -> bool {
@@ -707,23 +748,57 @@ fn retain_routed_groups<'a>(groups: &'a mut Vec<Value>, roots: impl Iterator<Ite
     required
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Purpose { Connect, Probe, CheckAll, CheckRoutes }
+
+// A shared queue keeps at most two short-lived validators alive, even for
+// large subscriptions. Do not start further checks following a failure.
+fn check_bridges(paths: &[PathBuf], check: impl Fn(&Path) -> Result<()> + Sync) -> Result<()> {
+    if paths.len() <= 1 { return paths.iter().try_for_each(|path| check(path)); }
+    let pending = std::sync::Mutex::new(paths.iter());
+    let stop = AtomicBool::new(false);
+    let worker = || -> Result<()> {
+        while !stop.load(Ordering::Acquire) {
+            let Some(path) = pending.lock().expect("validation queue").next() else { break };
+            if let Err(error) = check(path) {
+                stop.store(true, Ordering::Release);
+                return Err(error);
+            }
+        }
+        Ok(())
+    };
+    thread::scope(|scope| {
+        let other = scope.spawn(worker);
+        let result = worker();
+        let second = other.join().map_err(|_| problem("Прервалась проверка конфигурации Xray."))?;
+        result.and(second)
+    })
+}
+
 impl Session {
     pub(crate) fn start(root: &Path, profile: &Profile, selected: &str, tunnel: bool, full_tunnel: bool) -> Result<Self> {
-        Self::prepare(root,profile,selected,tunnel,full_tunnel,true,None,false)
+        Self::prepare(root, profile, selected, tunnel, full_tunnel, Purpose::Connect,
+            tunnel.then(super::physical_uplink).flatten())
     }
 
     pub(crate) fn start_probe(root: &Path, source: &Profile, nodes: &[&Value], uplink: Option<&str>) -> Result<Self> {
         let profile = Profile { data:json!({"proxies":nodes,"morphocyte-sing-box":source.data["morphocyte-sing-box"],"morphocyte-routing":source.data["morphocyte-routing"],"morphocyte-tunnel":source.data["morphocyte-tunnel"],"dns":source.data["dns"]}) };
-        Self::prepare(root,&profile,"",false,false,true,uplink,true)
+        Self::prepare(root, &profile, "", false, false, Purpose::Probe, uplink.map(str::to_owned))
     }
 
     pub(crate) fn validate_tunnel(root: &Path, profile: &Profile) -> Result<()> {
-        for full in [false,true] {Self::prepare(root,profile,"",true,full,false,None,false)?;}
+        // Both modes have the same Xray graph: validation includes every
+        // server, with the same uplink. Only the sing-box routes change.
+        let uplink = super::physical_uplink();
+        Self::prepare(root, profile, "", true, false, Purpose::CheckAll, uplink.clone())?;
+        Self::prepare(root, profile, "", true, true, Purpose::CheckRoutes, uplink)?;
         Ok(())
     }
 
-    fn prepare(root: &Path, profile: &Profile, selected: &str, tunnel: bool, full_tunnel: bool, start: bool,
-        probe_uplink: Option<&str>, probe_only: bool) -> Result<Self> {
+    fn prepare(root: &Path, profile: &Profile, selected: &str, tunnel: bool, full_tunnel: bool,
+        purpose: Purpose, uplink: Option<String>) -> Result<Self> {
+        let start = matches!(purpose, Purpose::Connect | Purpose::Probe);
+        let probe_only = purpose == Purpose::Probe;
         let mut groups = group_outbounds(profile, selected)?;
         let servers = profile.servers();
         let limit_to_routes = start && (tunnel || !selected.is_empty());
@@ -735,7 +810,6 @@ impl Session {
         let needed = limit_to_routes.then(|| retain_routed_groups(&mut groups,
             [selected, final_route.as_str()].into_iter().chain(custom.iter().filter_map(|rule| rule["outbound"].as_str()))));
         let included = |node: &Value| needed.as_ref().is_none_or(|tags| tags.contains(text(node, "name")));
-        let uplink = if tunnel { super::physical_uplink() } else { probe_uplink.map(str::to_owned) };
         let secret = random_token()?;
         let probe_tag_prefix = format!("atlas-test-{}-", &random_token()?[..16]);
         let directory = root.join(".runtime-native").join(&secret[..24]);
@@ -747,8 +821,8 @@ impl Session {
         let probe = if users.is_empty() { None } else {
             Some(Arc::new(Probe { port: ports.reserve()?, password: random_token()?, users, bridges: BTreeMap::new() }))
         };
-        fs::create_dir_all(&directory)?;
-        let mut session = Self { engines: vec![], directory, controller: api, speed, probe, uplink };
+        let lease = Some(super::session_files::create(&directory)?);
+        let mut session = Self { engines: vec![], directory, lease, controller: api, speed, probe, uplink };
         let mut outbounds = vec![json!({"tag":"DIRECT", "type":"direct"})];
         let mut xray_outbounds = Vec::new();
         let mut xray_inbounds = Vec::new();
@@ -870,7 +944,7 @@ impl Session {
         let main = session.write_config("sing-box.json", &config)?;
         let mut bridge_paths = Vec::new();
         let mut waiting_bridges = Vec::new();
-        if let Some(dns_port) = dns_port {
+        if purpose != Purpose::CheckRoutes && let Some(dns_port) = dns_port {
             for (index, (name, config)) in xray_configs.iter_mut().enumerate() {
                 configure_xray_dns(config, dns_port, session.uplink.as_deref())?;
                 super::geo::xray(root,&session.directory,profile,config)?;
@@ -891,7 +965,7 @@ impl Session {
         }
         if !start {
             validate(&singbox, &["check","-c"], &main)?;
-            for path in &bridge_paths { validate(&xray, &["run","-test","-config"], path)?; }
+            check_bridges(&bridge_paths, |path| validate(&xray, &["run","-test","-config"], path))?;
 
             return Ok(session);
         }
@@ -1146,6 +1220,16 @@ mod tests {
         assert!(xray_link("vless://id@example.test:443?noises=rand,50-150,10-50").is_err());
     }
 
+    #[test]
+    fn protocol_labels_distinguish_real_balancers_from_single_servers() {
+        let node = |config:Value| json!({"xray-json":config.to_string()});
+        let vless = json!({"protocol":"vless","streamSettings":{"network":"grpc","security":"reality"}});
+        assert_eq!(xray_label(&node(json!({"outbounds":[{"protocol":"freedom"},vless,{"protocol":"dns"}]}))),"VLESS / GRPC / REALITY / JSON");
+        assert_eq!(xray_label(&node(json!({"outbounds":[{"protocol":"hysteria","settings":{"version":2},"streamSettings":{"security":"tls"}}]}))),"HYSTERIA2 / QUIC / TLS / JSON");
+        assert_eq!(xray_label(&node(json!({"routing":{"balancers":[{"tag":"auto"}]},"outbounds":[vless]}))),"XRAY / АВТО / JSON");
+        assert_eq!(xray_label(&node(json!({"outbounds":[vless,vless]}))),"XRAY / JSON");
+    }
+
     // Run explicitly with a local subscription on stdin and a clean backend with bundled cores.
     #[test]
     #[ignore]
@@ -1157,7 +1241,13 @@ mod tests {
         let count = profile.servers().len();
         assert!(count > 0);
         Session::validate_tunnel(&root, &profile).unwrap();
-        println!("Validated {count} subscription profiles");
+        let mut labels = std::collections::BTreeMap::new();
+        for server in profile.servers() {
+            if text(server,"type") == "xray-profile" {
+                *labels.entry(xray_label(server)).or_insert(0usize) += 1;
+            }
+        }
+        println!("Validated {count} subscription profiles, label counts {labels:?}");
     }
 
     #[test]
@@ -1453,7 +1543,7 @@ mod tests {
             "route":{"rules":[{"domain":["routed.invalid"],"outbound":"proxy"},{"domain":["blocked.invalid"],"outbound":"block"}],"final":"proxy"}
         }})};
         for full in [false,true] {
-            let mut session=Session::prepare(&root,&profile,"selected",true,full,false,None,false).unwrap();
+            let mut session=Session::prepare(&root,&profile,"selected",true,full,Purpose::CheckAll,super::super::physical_uplink()).unwrap();
             let path=session.directory.join("sing-box.json");let mut config:Value=serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();let listener=bind_port().unwrap();let port=port(&listener).unwrap();let mut reservations=Vec::new();
             for input in config["inbounds"].as_array_mut().unwrap().iter_mut().filter(|v|v.get("listen_port").is_some()){let reserved=bind_port().unwrap();input["listen_port"]=json!(reserved.local_addr().unwrap().port());reservations.push(reserved);}
             let api=bind_port().unwrap();session.controller.port=api.local_addr().unwrap().port();config["experimental"]["clash_api"]["external_controller"]=json!(format!("127.0.0.1:{}",session.controller.port));reservations.push(api);
@@ -1575,6 +1665,25 @@ mod tests {
         outcome.unwrap();
         assert_eq!(readings, (0..10).collect::<Vec<_>>());
         server.join().unwrap();
+    }
+
+    #[test]
+    fn bridge_validation_is_bounded_and_propagates_failures() {
+        use std::sync::atomic::AtomicUsize;
+        let paths = (0..50).map(|i| PathBuf::from(i.to_string())).collect::<Vec<_>>();
+        let count = AtomicUsize::new(0);
+        let peak = AtomicUsize::new(0);
+        let active = AtomicUsize::new(0);
+        check_bridges(&paths, |_| {
+            count.fetch_add(1,Ordering::SeqCst);
+            peak.fetch_max(active.fetch_add(1,Ordering::SeqCst)+1,Ordering::SeqCst);
+            thread::sleep(Duration::from_millis(1));
+            active.fetch_sub(1,Ordering::SeqCst);
+            Ok(())
+        }).unwrap();
+        assert_eq!(count.into_inner(),50);
+        assert!(peak.into_inner() <= 2);
+        assert!(check_bridges(&paths, |_| Err(problem("invalid"))).is_err());
     }
 
     #[test]
@@ -1783,5 +1892,25 @@ mod repeated_audit_wireguard_transport {
         assert!(agent.get("http://192.0.2.123/").config().timeout_global(Some(Duration::from_secs(2))).build().call().is_err(),"WireGuard was bypassed");
         drop(client);stop.store(true,Ordering::Release);responder.join().unwrap();assert_eq!(directory.parent(),Some(root.as_path()));fs::remove_dir_all(directory).unwrap();
         println!("WireGuard: request through local peer passed; stopped-peer negative control passed");
+    }
+}
+
+#[cfg(test)]
+mod clash_tun_import_tests {
+    use super::*;
+    use std::io::Read;
+    #[test]
+    #[ignore]
+    fn legacy_clash_profile_retains_exclusions_after_real_import_and_core_validation() {
+        let root=PathBuf::from(std::env::var_os("ATLAS_CHECK_BACKEND").expect("isolated backend"));let mut input=String::new();
+        io::stdin().take(super::super::profile::MAX_PROFILE as u64+1).read_to_string(&mut input).unwrap();let profile=Profile::parse(&input).unwrap();
+        let expected=profile.data["tun"]["route-exclude-address"].clone();assert!(!expected.as_array().unwrap().is_empty());
+        let selected=text(&profile.servers()[0],"name").to_owned();
+        for full in [false,true] {
+            let session=Session::prepare(&root,&profile,&selected,true,full,Purpose::CheckAll,super::super::physical_uplink()).unwrap();
+            let value:Value=serde_json::from_slice(&fs::read(session.directory.join("sing-box.json")).unwrap()).unwrap();let tun=list(&value,"inbounds").iter().find(|row|row["tag"]=="atlas-tun").unwrap();
+            assert_eq!(tun["route_exclude_address"],expected);
+        }
+        Session::validate_tunnel(&root,&profile).unwrap();println!("Imported {} servers; preserved {} TUN exclusions in both routing modes; no system TUN started",profile.servers().len(),expected.as_array().unwrap().len());
     }
 }

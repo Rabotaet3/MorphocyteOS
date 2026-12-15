@@ -83,7 +83,23 @@ fn migrate_dns_rules(dns:&mut Value,outputs:&mut [Value],config:&mut Value,names
 // Native controller/probe ports and the Xray bootstrap path remain owned by the app.
 // Provider data supplies the tunnel, DNS, policy and any additional outbound graph.
 pub(super) fn configure(root:&Path,profile:&Profile,config:&mut Value,selected:&str,tunnel:bool,full:bool,mut protected_rules:usize,user_rules:usize)->Result<()> {
-    let custom=&profile.data["morphocyte-tunnel"];if custom.is_null(){return Ok(());}
+    let custom=&profile.data["morphocyte-tunnel"];
+    // Clash kernel bypasses differ from a DIRECT outbound: they must reach the
+    // TUN driver itself. Keep explicit native settings authoritative.
+    let native_exclusions=custom.get("route_exclude_address").is_some()
+        || list(custom,"inbounds").iter().find(|row|text(row,"type")=="tun")
+            .is_some_and(|row|row.get("route_exclude_address").is_some());
+    if tunnel && !native_exclusions {
+        if let Some(excluded)=profile.data["tun"].get("route-exclude-address").filter(|value|!value.is_null()) {
+            if !excluded.as_array().is_some_and(|values|values.iter().all(Value::is_string)) {
+                return Err(problem("Исключения TUN в Clash должны быть списком IP-подсетей."));
+            }
+            if let Some(input)=config["inbounds"].as_array_mut().and_then(|values|values.iter_mut().find(|row|row["type"]=="tun"&&row["tag"]=="atlas-tun")) {
+                if input.get("route_exclude_address").is_none(){input["route_exclude_address"]=excluded.clone();}
+            }
+        }
+    }
+    if custom.is_null(){return Ok(());}
     let object=custom.as_object().ok_or_else(||problem("custom-tunnel-config должен быть JSON-объектом."))?;
     fn has_tag(value:&Value,prefix:&str)->bool {match value {Value::Object(o)=>text(value,"tag").starts_with(prefix)||o.values().any(|v|has_tag(v,prefix)),Value::Array(a)=>a.iter().any(|v|has_tag(v,prefix)),_=>false}}
     let mut namespace="atlas-provider".to_owned();
@@ -246,5 +262,37 @@ mod tests {
         configure(Path::new("."),&p,&mut config,"selected",true,true,1,1).unwrap();
         assert_eq!(config["outbounds"][2]["outbounds"],json!(["selected"]));assert_eq!(config["route"]["final"],"selected");
         assert_eq!(config["outbounds"][1]["domain_resolver"]["server"],"atlas-providerx-dns-0");
+    }
+}
+
+#[cfg(test)]
+mod clash_exclusion_tests {
+    use super::*;
+    fn config()->Value {json!({"inbounds":[{"type":"tun","tag":"atlas-tun","interface_name":"MorphocyteTUN","stack":"gvisor","mtu":1280},{"type":"direct","tag":"atlas-bootstrap"}],"outbounds":[{"type":"direct","tag":"DIRECT"},{"type":"direct","tag":"selected"}],"dns":{"servers":[{"type":"local","tag":"local"}],"final":"local"},"route":{"rules":[],"final":"DIRECT"},"experimental":{"clash_api":{"external_controller":"127.0.0.1:12345","secret":"native"}}})}
+    #[test]
+    fn clash_route_exclude_addresses_reach_the_native_tun() {
+        let expected=json!(["198.51.100.10/32","2001:db8::1/128"]);let profile=Profile{data:json!({"tun":{"enable":true,"route-exclude-address":expected}})};
+        let mut value=config();configure(Path::new("."),&profile,&mut value,"selected",true,true,0,0).unwrap();
+        assert_eq!(value["inbounds"][0]["route_exclude_address"],expected);
+        assert_eq!(value["inbounds"][0]["interface_name"],"MorphocyteTUN");assert_eq!(value["inbounds"][0]["stack"],"gvisor");
+        assert!(value["inbounds"][1].get("route_exclude_address").is_none());
+    }
+    #[test]
+    fn explicit_native_tun_exclusions_can_override_or_clear_clash_exclusions() {
+        for replacement in [json!([]),json!(["203.0.113.1/32"])] {
+            let profile=Profile{data:json!({"tun":{"route-exclude-address":["198.51.100.10/32"]},"morphocyte-tunnel":{"route_exclude_address":replacement}})};
+            let mut value=config();configure(Path::new("."),&profile,&mut value,"selected",true,false,0,0).unwrap();assert_eq!(value["inbounds"][0]["route_exclude_address"],replacement);
+        }
+    }
+    #[test]
+    fn probes_do_not_create_tun_or_copy_kernel_exclusions() {
+        let profile=Profile{data:json!({"tun":{"route-exclude-address":["198.51.100.10/32"]}})};let mut value=config();value["inbounds"]=json!([{"type":"http","tag":"atlas-tun","listen":"127.0.0.1","listen_port":12345}]);
+        configure(Path::new("."),&profile,&mut value,"selected",false,false,0,0).unwrap();assert_eq!(value["inbounds"].as_array().unwrap().len(),1);assert!(value["inbounds"][0].get("route_exclude_address").is_none());
+    }
+    #[test]
+    fn malformed_clash_exclusions_are_rejected_before_tun_start() {
+        for excluded in [json!(false),json!([42]),json!({"ip":"198.51.100.10"})] {
+            let profile=Profile{data:json!({"tun":{"route-exclude-address":excluded}})};let mut value=config();assert!(configure(Path::new("."),&profile,&mut value,"selected",true,true,0,0).is_err());
+        }
     }
 }

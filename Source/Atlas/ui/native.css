@@ -304,3 +304,10 @@ body { font-family: "Morphocyte Emoji", "Segoe UI", system-ui, sans-serif; }
   #morphocyte-atlas .a-footer { padding-block: 7px; }
   #morphocyte-atlas .a-work { padding-block: 9px; }
 }
+
+#morphocyte-atlas .a-journal-paging { display:flex; align-items:center; gap:8px; margin-top:8px; flex-wrap:wrap; }
+#morphocyte-atlas .a-journal-paging span { flex:1; }
+#morphocyte-atlas .a-journal-paging .a-button { min-height:28px; padding:4px 10px; }
+#morphocyte-atlas [data-remove-confirm] { color:var(--danger); }
+#morphocyte-atlas [data-remove-status] { margin-top:8px; overflow-wrap:anywhere; }
+#morphocyte-atlas .a-source-library select { max-width:min(360px, 55vw); }

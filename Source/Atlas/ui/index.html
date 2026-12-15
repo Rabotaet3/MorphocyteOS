@@ -352,6 +352,7 @@
         <div class="a-profile"><span><svg class="a-glyph" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m12 3 10 5-10 5L2 8l10-5Zm-10 9 10 5 10-5M2 16l10 5 10-5"/></svg></span><div><b data-subscription-name>Моя подписка</b><label class="a-source-library" hidden>Профиль <select class="a-input" data-source-library aria-label="Сохранённые профили"></select></label><small data-subscription-updated>Подписка не добавлена</small></div></div>
         <div class="a-subscription-actions">
           <small data-usage-label></small><button type="button" class="a-button cursor-interaction" data-source>Ссылка</button>
+          <button class="a-button cursor-interaction" type="button" data-manage-sources hidden>Удалить профиль…</button>
           <button class="a-button cursor-interaction" type="button" data-refresh>Обновить</button>
           <button class="a-button cursor-interaction" type="button" data-subscription-toggle aria-expanded="false" aria-controls="atlas-subscription-details"><span>Подробнее</span><svg class="a-glyph" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m6 9 6 6 6-6"/></svg></button>
         </div>
@@ -426,7 +427,11 @@
       <p class="a-empty" style="padding-inline:10px" data-no-connections hidden>Активных соединений нет</p>
     </div>
     <div id="atlas-log-details" class="a-log-details" data-log-details-panel hidden></div>
-    <p class="a-journal-status" style="margin-top:8px" data-log-status></p>
+    <div class="a-journal-status a-journal-paging">
+      <span data-log-status role="status"></span>
+      <button class="a-button" type="button" data-log-prev hidden>Назад</button>
+      <button class="a-button" type="button" data-log-next hidden>Далее</button>
+    </div>
     <p class="a-journal-status" data-log-route-status role="status" hidden></p>
     <div class="a-text-log" data-text-log hidden><h2>События</h2><ol class="a-list" data-events aria-label="События подключения"></ol></div>
   </section>
@@ -510,6 +515,23 @@
     <footer>
       <button class="a-button" type="button" data-source-cancel>Отмена</button>
       <button class="a-button a-apply" type="submit" data-source-save>Загрузить и применить</button>
+    </footer>
+  </form>
+</dialog>
+
+<dialog class="a-subscription-dialog" aria-labelledby="atlas-remove-title" data-remove-dialog>
+  <form data-remove-form>
+    <header>
+      <h2 id="atlas-remove-title">Удалить сохранённый профиль?</h2>
+      <button class="a-icon" type="button" data-remove-cancel aria-label="Закрыть"><svg class="a-glyph" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m6 6 12 12M6 18 18 6"/></svg></button>
+    </header>
+    <label for="atlas-remove-choice">Профиль</label>
+    <select class="a-input" id="atlas-remove-choice" data-remove-choice required></select>
+    <p class="a-note">Морфоцит удалит локальную копию профиля и его правила. Исходный файл и подписка у провайдера сохранятся.</p>
+    <p data-remove-status role="status"></p>
+    <footer>
+      <button class="a-button" type="button" data-remove-cancel autofocus>Отмена</button>
+      <button class="a-button" type="submit" data-remove-confirm disabled>Удалить</button>
     </footer>
   </form>
 </dialog>
@@ -873,6 +895,13 @@ body { font-family: "Morphocyte Emoji", "Segoe UI", system-ui, sans-serif; }
   #morphocyte-atlas .a-footer { padding-block: 7px; }
   #morphocyte-atlas .a-work { padding-block: 9px; }
 }
+
+#morphocyte-atlas .a-journal-paging { display:flex; align-items:center; gap:8px; margin-top:8px; flex-wrap:wrap; }
+#morphocyte-atlas .a-journal-paging span { flex:1; }
+#morphocyte-atlas .a-journal-paging .a-button { min-height:28px; padding:4px 10px; }
+#morphocyte-atlas [data-remove-confirm] { color:var(--danger); }
+#morphocyte-atlas [data-remove-status] { margin-top:8px; overflow-wrap:anywhere; }
+#morphocyte-atlas .a-source-library select { max-width:min(360px, 55vw); }
 </style>
 <script type="application/json" id="atlas-flags">["ad","ae","af","ag","ai","al","am","ao","aq","ar","arab","as","asean","at","au","aw","ax","az","ba","bb","bd","be","bf","bg","bh","bi","bj","bl","bm","bn","bo","bq","br","bs","bt","bv","bw","by","bz","ca","cc","cd","cefta","cf","cg","ch","ci","ck","cl","cm","cn","co","cp","cr","cu","cv","cw","cx","cy","cz","de","dg","dj","dk","dm","do","dz","eac","ec","ee","eg","eh","er","es-ct","es-ga","es-pv","es","et","eu","fi","fj","fk","fm","fo","fr","ga","gb-eng","gb-nir","gb-sct","gb-wls","gb","gd","ge","gf","gg","gh","gi","gl","gm","gn","gp","gq","gr","gs","gt","gu","gw","gy","hk","hm","hn","hr","ht","hu","ic","id","ie","il","im","in","io","iq","ir","is","it","je","jm","jo","jp","ke","kg","kh","ki","km","kn","kp","kr","kw","ky","kz","la","lb","lc","li","lk","lr","ls","lt","lu","lv","ly","ma","mc","md","me","mf","mg","mh","mk","ml","mm","mn","mo","mp","mq","mr","ms","mt","mu","mv","mw","mx","my","mz","na","nc","ne","nf","ng","ni","nl","no","np","nr","nu","nz","om","pa","pc","pe","pf","pg","ph","pk","pl","pm","pn","pr","ps","pt","pw","py","qa","re","ro","rs","ru","rw","sa","sb","sc","sd","se","sg","sh-ac","sh-hl","sh-ta","sh","si","sj","sk","sl","sm","sn","so","sr","ss","st","sv","sx","sy","sz","tc","td","tf","tg","th","tj","tk","tl","tm","tn","to","tr","tt","tv","tw","tz","ua","ug","um","un","us","uy","uz","va","vc","ve","vg","vi","vn","vu","wf","ws","xk","xx","ye","yt","za","zm","zw"]</script>
 <script type="application/json" id="atlas-themes">{"Тёмная морфоцитная":{"light":false,"canvas":"#0B1211","title":"#060B0A","panel":"#182A26","surface":"#101C1A","input":"#101A19","popup":"#0D1715","text":"#EAF7F2","muted":"#7F9B94","accent":"#73FFBF","secondary":"#67E8F9","onAccent":"#07120E","border":"#293F3C","borderStrong":"#42685E","hover":"#142720","selected":"#17372E","danger":"#E56F7E","log":"#0A1110","orbit":"#4EEFAE","orbitFill":"#103F31","start":"#173B31","middle":"#0B1211","end":"#080D0C","glow":"#91FFD6","outlineMiddle":"#61F1B4","outlineEnd":"#67E8F9","logo":{"light":"#90ffcc","accent":"#53ddb0","shade":"#3d947f","core":"#112b2f","outline":"#162f32"},"iconResource":1},"Светлая морфоцитная":{"light":true,"canvas":"#E9F1ED","title":"#E3ECE7","panel":"#FAFCFB","surface":"#FFFFFF","input":"#F8FBF9","popup":"#F3F8F5","text":"#18342B","muted":"#526D63","accent":"#066C4D","secondary":"#147E9A","onAccent":"#082D20","border":"#C5D7CE","borderStrong":"#91B3A4","hover":"#E4F2EB","selected":"#D3EADF","danger":"#B73B53","log":"#F3F8F5","orbit":"#48A788","orbitFill":"#DAEEE5","start":"#FFFFFF","middle":"#EFF6F2","end":"#E1ECE7","glow":"#77DDB5","outlineMiddle":"#51CBA7","outlineEnd":"#67C9D4","logo":{"light":"#69d6b0","accent":"#279e81","shade":"#176a5c","core":"#122e31","outline":"#174841"},"iconResource":2},"Аврора":{"light":false,"canvas":"#071419","title":"#102A30","panel":"#14343B","surface":"#10242A","input":"#0D2025","popup":"#0C1B21","text":"#E7FBFA","muted":"#91B8BB","accent":"#5CE7D2","secondary":"#67C8FF","onAccent":"#06201D","border":"#244A51","borderStrong":"#3D7A7B","hover":"#15353A","selected":"#19454A","danger":"#FF8299","log":"#09191E","orbit":"#70F1D6","orbitFill":"#12473E","start":"#15515A","middle":"#0B202B","end":"#10152B","glow":"#79F4DA","outlineMiddle":"#59D9F4","outlineEnd":"#929BFF","logo":{"light":"#8af2e2","accent":"#48d1bf","shade":"#437c9e","core":"#122a34","outline":"#1a3c48"},"iconResource":3},"Космический градиент":{"light":false,"canvas":"#120F1F","title":"#241833","panel":"#30213F","surface":"#1B1730","input":"#17152A","popup":"#171326","text":"#F5EFFD","muted":"#B1A4C7","accent":"#C2A5FF","secondary":"#F08CBD","onAccent":"#20132C","border":"#403254","borderStrong":"#68527D","hover":"#302541","selected":"#3B2B50","danger":"#FF8299","log":"#171326","orbit":"#C49AFF","orbitFill":"#38204F","start":"#38264C","middle":"#20172F","end":"#111322","glow":"#C2A5FF","outlineMiddle":"#F08CBD","outlineEnd":"#70DDF4","logo":{"light":"#ebcffa","accent":"#b99be8","shade":"#6755a5","core":"#251c3d","outline":"#3a2b54"},"iconResource":4},"Графит":{"light":false,"canvas":"#111419","title":"#171C23","panel":"#1C232C","surface":"#19212A","input":"#141B23","popup":"#161D26","text":"#ECF2FA","muted":"#A0ADBE","accent":"#B2C9E8","secondary":"#80B6EF","onAccent":"#101C2B","border":"#344152","borderStrong":"#51677F","hover":"#242F3D","selected":"#2B3B4E","danger":"#FF8A9E","log":"#10161D","orbit":"#92B9E5","orbitFill":"#23354A","start":"#263445","middle":"#171F2A","end":"#111419","glow":"#DAE6F7","outlineMiddle":"#ACC6E9","outlineEnd":"#87B3E9","logo":{"light":"#d6e6fa","accent":"#95b6d9","shade":"#517297","core":"#1b2a3a","outline":"#2d435a"},"iconResource":5},"Океан":{"light":false,"canvas":"#081522","title":"#102536","panel":"#123248","surface":"#10283C","input":"#0B2031","popup":"#0B1D2C","text":"#E8F6FF","muted":"#96B8D0","accent":"#64D2FF","secondary":"#80EAD9","onAccent":"#062435","border":"#28506C","borderStrong":"#3A7897","hover":"#163B52","selected":"#1A4964","danger":"#FF8B9C","log":"#071927","orbit":"#56C5FF","orbitFill":"#123C56","start":"#134763","middle":"#0B283E","end":"#10182E","glow":"#8AE9F5","outlineMiddle":"#65CFFF","outlineEnd":"#8CA6F5","logo":{"light":"#a3effa","accent":"#50c5ea","shade":"#2b759d","core":"#112d43","outline":"#1b4057"},"iconResource":6},"Аметист":{"light":false,"canvas":"#15111E","title":"#21192E","panel":"#2C233D","surface":"#221C30","input":"#1A1626","popup":"#1C172A","text":"#F6F0FC","muted":"#BAA9CD","accent":"#D5B2FF","secondary":"#9DC6FF","onAccent":"#26153A","border":"#4C3A61","borderStrong":"#76608E","hover":"#352945","selected":"#433257","danger":"#FF98AE","log":"#181320","orbit":"#C496EF","orbitFill":"#3C2553","start":"#382A49","middle":"#231A31","end":"#15111E","glow":"#E3C8FF","outlineMiddle":"#C8A4FA","outlineEnd":"#A7BDFC","logo":{"light":"#e8cffa","accent":"#c59de8","shade":"#785aa8","core":"#2b1e3d","outline":"#413057"},"iconResource":7},"Закат":{"light":false,"canvas":"#21141B","title":"#321D28","panel":"#422632","surface":"#301E2B","input":"#271824","popup":"#291A25","text":"#FFF2E9","muted":"#D1ACB7","accent":"#FFC08E","secondary":"#FF9EB6","onAccent":"#34182A","border":"#64404D","borderStrong":"#96616D","hover":"#472B38","selected":"#573242","danger":"#FFA3AF","log":"#21151E","orbit":"#FFAD86","orbitFill":"#5B313A","start":"#65373A","middle":"#362033","end":"#1C182B","glow":"#FFD19F","outlineMiddle":"#FFAD9D","outlineEnd":"#EBA3D1","logo":{"light":"#ffd8ae","accent":"#eea780","shade":"#a45972","core":"#352233","outline":"#512f43"},"iconResource":8},"Тёплый свет":{"light":true,"canvas":"#F4EDE5","title":"#F1E5D7","panel":"#FFFCF7","surface":"#FFFDF9","input":"#FCF6EE","popup":"#FFF8EF","text":"#403024","muted":"#77604D","accent":"#934622","secondary":"#327B82","onAccent":"#402015","border":"#DDCBB8","borderStrong":"#BCA084","hover":"#F4E6D5","selected":"#EFD9BF","danger":"#AF3E50","log":"#FBF5ED","orbit":"#BD8052","orbitFill":"#EFDBC2","start":"#FFFDF9","middle":"#F8EFE3","end":"#F0E0CF","glow":"#F7C994","outlineMiddle":"#EDB27E","outlineEnd":"#D7BF92","logo":{"light":"#f3c697","accent":"#c18553","shade":"#8b5141","core":"#37271f","outline":"#573b30"},"iconResource":9}}</script>
@@ -909,7 +938,6 @@ body { font-family: "Morphocyte Emoji", "Segoe UI", system-ui, sans-serif; }
     if (!countriesByCode.has(code)) countriesByCode.set(code, countryIndex.get(iso));
   }
   const countryCenters = new Map();
-  const connectionNames = new Intl.Collator("ru");
   let animationsEnabled = window.morphocyteStartup?.animationsEnabled !== false;
   app.dataset.animations = animationsEnabled ? "on" : "off";
   const stackedLayout = matchMedia("(max-width: 665px)");
@@ -938,7 +966,11 @@ body { font-family: "Morphocyte Emoji", "Segoe UI", system-ui, sans-serif; }
   let drawerReturn;
   let signature = "";
   let ruleSignature = "";
-  let connections = [];
+  const emptyJournal = { rows: [], page: 0, offset: 0, matched: 0, total: 0 };
+  let journal = emptyJournal;
+  let journalTicket = 0;
+  let journalSearch;
+  let legacyConnections = null;
   let logKey = null;
   let logSort = "";
   let logReverse = false;
@@ -1271,6 +1303,7 @@ body { font-family: "Morphocyte Emoji", "Segoe UI", system-ui, sans-serif; }
 
       function renderGlobe() {
         drawToken = 0;
+        if (globePainted && (document.hidden || globe.closest("[data-screen]")?.hidden || window.atlasIsHidden?.())) return;
         const width = globe.clientWidth;
         const height = globe.clientHeight;
         if (!width || !height) return;
@@ -1559,6 +1592,13 @@ body { font-family: "Morphocyte Emoji", "Segoe UI", system-ui, sans-serif; }
     tabIndicator.style.height = tab.offsetHeight + "px";
     tabIndicator.hidden = false;
   }
+  function releaseGlobe() {
+    if (!globePainted || !canvas.width) return;
+    cancelAnimationFrame(drawToken);
+    drawToken = 0;
+    canvas.width = canvas.height = 0;
+  }
+
   function go(page) {
     if (state.page === page) return;
     const previous = state.page;
@@ -1573,6 +1613,16 @@ body { font-family: "Morphocyte Emoji", "Segoe UI", system-ui, sans-serif; }
     for (const animation of pageAnimations) animation.cancel();
     pageAnimations = [];
     state.page = page;
+    if (previous === "log") {
+      clearTimeout(journalSearch);
+      journalTicket++;
+      journal = emptyJournal;
+      legacyConnections = null;
+      logUpdated = "";
+      logKey = null;
+      renderJournal();
+      if (snapshot?.nativePreview) void rpc("journal_close").catch(error => report(error.message));
+    }
     if (previous === "routes") setProcessPicker(false);
     if (fromHome) { stopCamera(); closePicker(); }
     for (const screen of all("[data-screen]")) {
@@ -1606,6 +1656,7 @@ body { font-family: "Morphocyte Emoji", "Segoe UI", system-ui, sans-serif; }
         pageAnimations.push(workEffect);
         workEffect.onfinish = () => {
           if (state.page === page) outgoing.hidden = true;
+          if (state.page !== "home") releaseGlobe();
           workEffect.cancel();
         };
         flyGlobe(toHome ? 0 : 1, timing.duration);
@@ -1625,6 +1676,7 @@ body { font-family: "Morphocyte Emoji", "Segoe UI", system-ui, sans-serif; }
       }
     } else globeFlight = 0;
     if (toHome) scheduleDraw();
+    else if (!fromHome || !animationsEnabled || document.hidden) releaseGlobe();
     if (page === "log") renderJournal();
   }
 
@@ -1875,11 +1927,7 @@ body { font-family: "Morphocyte Emoji", "Segoe UI", system-ui, sans-serif; }
     if (!processPicker.inert) renderProcesses();
   }
   function renderJournal() {
-    const query = $("[data-log-search]").value.toLocaleLowerCase("ru-RU").trim();
-    const rows = connections.filter(row => [row.process, row.destination, row.network, row.rule, row.route].join(" ").toLocaleLowerCase("ru-RU").includes(query));
-    const fields = { process: "process", address: "destination", protocol: "network", rule: "rule", route: "route" };
-    const sortField = fields[logSort];
-    if (sortField) rows.sort((a, b) => connectionNames.compare(a[sortField] ?? "", b[sortField] ?? "") * (logReverse ? -1 : 1));
+    const { rows, offset, matched, total } = journal;
     for (const button of all("[data-log-sort]")) button.setAttribute("aria-pressed", String(logSort === button.dataset.logSort));
     $("[data-connections]").replaceChildren(...rows.map((connection, index) => {
       const row = make("tr");
@@ -1895,12 +1943,22 @@ body { font-family: "Morphocyte Emoji", "Segoe UI", system-ui, sans-serif; }
       row.insertCell().append(route);
       return row;
     }));
-    filteredConnections = rows;
     $("[data-no-connections]").hidden = !!rows.length;
     $("[data-log-more]").disabled = !rows.includes(logKey);
-    if (!rows.includes(logKey)) $("[data-log-details-panel]").hidden = true;
-    $("[data-log-status]").textContent = "Соединения: " + rows.length + (logUpdated ? " · " + logUpdated : "");
-    renderEvents();
+    if (!rows.includes(logKey)) {
+      const details = $("[data-log-details-panel]");
+      details.hidden = true;
+      details.textContent = "";
+      $("[data-log-more]").setAttribute("aria-expanded", "false");
+    }
+    const end = offset + rows.length;
+    const prev = $("[data-log-prev]"), next = $("[data-log-next]");
+    prev.hidden = next.hidden = offset === 0 && end === matched;
+    prev.disabled = offset === 0;
+    next.disabled = end >= matched;
+    const range = prev.hidden ? String(matched) : (offset + 1) + "–" + end + " из " + matched;
+    $("[data-log-status]").textContent = "Соединения " + range + (matched !== total ? " · Всего " + total : "") +
+      (logUpdated ? " · " + logUpdated : "");
   }
   let renderedLogs = "";
   function renderEvents() {
@@ -1924,7 +1982,6 @@ body { font-family: "Morphocyte Emoji", "Segoe UI", system-ui, sans-serif; }
     }));
     list.scrollTop = atEnd ? list.scrollHeight : offset;
   }
-  let filteredConnections = [];
   function setBusy(element, waiting) {
     if (waiting) element.setAttribute("aria-busy", "true");
     else element.removeAttribute("aria-busy");
@@ -1963,6 +2020,7 @@ body { font-family: "Morphocyte Emoji", "Segoe UI", system-ui, sans-serif; }
     renderPickerControl();
     const library=$("[data-source-library]");
     if (library) library.disabled=busy || updating || Boolean(snapshot?.pingRunning || snapshot?.speedRunning);
+    $("[data-manage-sources]").disabled = busy || updating;
     for (const refresh of all("[data-refresh]")) {
       refresh.disabled = updating || snapshot?.subscriptionRefreshing;
       setBusy(refresh, operation?.control === "refresh" || snapshot?.subscriptionRefreshing);
@@ -2053,8 +2111,11 @@ body { font-family: "Morphocyte Emoji", "Segoe UI", system-ui, sans-serif; }
     const library = $("[data-source-library]");
     if (library) {
       const entries=value.sources ?? [];
-      library.closest("label").hidden=entries.length<2;
-      if (JSON.stringify(old?.sources)!==JSON.stringify(entries)) library.replaceChildren(...entries.map(entry=>new Option(entry.title,entry.id)));
+      library.closest("label").hidden = !entries.length || (entries.length === 1 && !!value.sourceId);
+      $("[data-manage-sources]").hidden = !value.nativePreview || !entries.length;
+      if (JSON.stringify(old?.sources) !== JSON.stringify(entries) || old?.sourceId !== value.sourceId) {
+        library.replaceChildren(...sourceOptions(entries, !value.sourceId));
+      }
       library.value=value.sourceId ?? "";
       library.disabled=Boolean(value.pingRunning || value.speedRunning || operation);
     }
@@ -2149,11 +2210,30 @@ body { font-family: "Morphocyte Emoji", "Segoe UI", system-ui, sans-serif; }
     void saveTheme();
   }
   const command = (op, args, feedback) => action(async () => install(await rpc(op, args)), feedback);
-  const loadConnections = async () => {
-    connections = await rpc("connections");
-    logUpdated = new Date().toLocaleTimeString("ru-RU");
+  async function fetchJournal(refresh, page = 0) {
+    clearTimeout(journalSearch);
+    const ticket = ++journalTicket;
+    const query = $("[data-log-search]").value.trim().toLowerCase();
+    const result = !refresh && legacyConnections ? legacyConnections :
+      await rpc(refresh ? "connections" : "journal_page", { query, sort: logSort, reverse: logReverse, page });
+    if (ticket !== journalTicket || state.page !== "log") return;
+    if (Array.isArray(result)) {
+      // The legacy backend returns a flat list and has no journal_page operation.
+      legacyConnections = result;
+      const fields = ["process", "destination", "network", "rule", "route"];
+      const field = ({address:"destination", protocol:"network"})[logSort] || logSort;
+      const rows = result.filter(row => fields.map(key => row[key]).join(" ").toLowerCase().includes(query));
+      if (field) rows.sort((a,b) => String(a[field] ?? "").localeCompare(String(b[field] ?? ""), "ru") * (logReverse ? -1 : 1));
+      const offset = page * 100;
+      journal = { rows:rows.slice(offset,offset+100), offset, page, total:result.length, matched:rows.length };
+    } else journal = result;
+    logKey = null;
+    if (refresh) logUpdated = new Date().toLocaleTimeString("ru-RU");
     renderJournal();
-  };
+    $(".a-connection-table").scrollTop = 0;
+  }
+  const loadConnections = () => fetchJournal(true);
+  const showJournal = (page = 0) => fetchJournal(false, page).catch(error => report(error.message));
   function togglePower() {
     if (snapshot?.requiresElevation && !snapshot?.tracked) {
       report("");
@@ -2213,6 +2293,56 @@ body { font-family: "Morphocyte Emoji", "Segoe UI", system-ui, sans-serif; }
   const themePicker = $("[data-theme-choice]");
   $("[data-source-library]")?.addEventListener("change", async event => {
     await action(async () => install(await rpc("source_select",{sourceId:event.target.value})));
+  });
+  function sourceOptions(entries, placeholder) {
+    const options = entries.map((entry, index) => new Option((index + 1) + ". " + entry.title, entry.id));
+    if (placeholder) {
+      const first = new Option("Выбери профиль", "");
+      first.disabled = true;
+      options.unshift(first);
+    }
+    return options;
+  }
+  const removeDialog = $("[data-remove-dialog]");
+  const removeChoice = $("[data-remove-choice]");
+  const confirmRemoval = $("[data-remove-confirm]");
+  let removing = false;
+  function showRemovalStatus() {
+    const current = removeChoice.value === snapshot.sourceId;
+    const reason = snapshot.dirty ? "Сначала примени изменения маршрутов." :
+      current && (snapshot.online || snapshot.reconnecting || snapshot.pingRunning || snapshot.speedRunning)
+        ? "Этот профиль используется. Выбери другой или заверши подключение и замеры." : "";
+    confirmRemoval.disabled = removing || !removeChoice.value || !!reason;
+    $("[data-remove-status]").textContent = reason || (current ? "После удаления нужно будет выбрать другой профиль." : "");
+  }
+  $("[data-manage-sources]").addEventListener("click", () => {
+    removeChoice.replaceChildren(...sourceOptions(snapshot.sources, true));
+    removeChoice.value = "";
+    showRemovalStatus();
+    removeDialog.showModal();
+  });
+  removeChoice.addEventListener("change", showRemovalStatus);
+  for (const cancel of all("[data-remove-cancel]")) cancel.addEventListener("click", () => { if (!removing) removeDialog.close(); });
+  removeDialog.addEventListener("cancel", event => { if (removing) event.preventDefault(); });
+  $("[data-remove-form]").addEventListener("submit", async event => {
+    event.preventDefault();
+    showRemovalStatus();
+    if (confirmRemoval.disabled || busy) return;
+    const sourceId = removeChoice.value;
+    removing = removeChoice.disabled = confirmRemoval.disabled = true;
+    try {
+      await action(async () => {
+        try {
+          install(await rpc("source_remove", { sourceId }));
+          removeDialog.close();
+          announce("Профиль удалён");
+        } catch (error) {
+          $("[data-remove-status]").textContent = error.message;
+        }
+      });
+    } finally {
+      removing = removeChoice.disabled = confirmRemoval.disabled = false;
+    }
   });
   const sourceDialog = $("[data-source-dialog]");
   const updateDialog = $("[data-update-dialog]");
@@ -2389,9 +2519,15 @@ body { font-family: "Morphocyte Emoji", "Segoe UI", system-ui, sans-serif; }
   for (const tab of tabs) tabObserver.observe(tab);
   renderServerLists();
   renderOperations();
-  window.atlasHidden = () => { interfaceHidden = true; };
+  window.atlasIsHidden = () => interfaceHidden;
+  window.atlasHidden = () => { interfaceHidden = true; releaseGlobe(); };
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) releaseGlobe();
+    else if (!interfaceHidden && state.page === "home") scheduleDraw();
+  });
   window.atlasShown = () => {
     interfaceHidden = false;
+    if (state.page === "home") scheduleDraw();
     void pollState();
     playIntro();
   };
@@ -2458,6 +2594,8 @@ body { font-family: "Morphocyte Emoji", "Segoe UI", system-ui, sans-serif; }
     }, { control: "apply", message: "Проверяю правила VPN…" });
     else if (has("diagnostics-export")) command("diagnostics_export");
     else if (has("log-refresh")) action(loadConnections);
+    else if (has("log-prev")) showJournal(journal.page - 1);
+    else if (has("log-next")) showJournal(journal.page + 1);
     else if (has("check-connection")) action(async () => {
       const result = await rpc("check");
       install(result.state);
@@ -2467,9 +2605,9 @@ body { font-family: "Morphocyte Emoji", "Segoe UI", system-ui, sans-serif; }
       const key = button.dataset.logSort;
       logReverse = key === logSort && !logReverse;
       logSort = key;
-      renderJournal();
+      showJournal();
     } else if (has("connection")) {
-      logKey = filteredConnections[Number(button.dataset.connection)];
+      logKey = journal.rows[Number(button.dataset.connection)];
       renderJournal();
     } else if (has("log-more") && logKey) {
       const details = $("[data-log-details-panel]");
@@ -2532,7 +2670,10 @@ body { font-family: "Morphocyte Emoji", "Segoe UI", system-ui, sans-serif; }
   });
   $("[data-server-search]").addEventListener("input", renderServerLists);
   $("[data-full-server-search]").addEventListener("input", renderServerLists);
-  $("[data-log-search]").addEventListener("input", renderJournal);
+  $("[data-log-search]").addEventListener("input", () => {
+    clearTimeout(journalSearch);
+    journalSearch = setTimeout(() => showJournal(), 120);
+  });
   $("[data-add-rule]").addEventListener("submit", event => {
     event.preventDefault();
     const form = event.currentTarget;
@@ -2548,7 +2689,7 @@ body { font-family: "Morphocyte Emoji", "Segoe UI", system-ui, sans-serif; }
   });
   $("[data-connections]").addEventListener("change", event => {
     const select = event.target;
-    const connection = filteredConnections[Number(select.dataset.connection)];
+    const connection = journal.rows[Number(select.dataset.connection)];
     const route = select.value;
     if (!connection || route === "current") return;
     select.value = "current";

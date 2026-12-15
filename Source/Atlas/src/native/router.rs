@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeSet, HashMap, VecDeque},
     fs,
-    net::{IpAddr, Ipv6Addr, SocketAddr},
+    net::{Ipv6Addr},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}},
     thread::{self, JoinHandle},
@@ -49,7 +49,7 @@ impl Drop for PingActivity<'_> {
 struct SubscriptionRefresh {
     source_id: String,
     protected: String,
-    task: JoinHandle<Result<(Profile, Value)>>,
+    task: JoinHandle<Result<(Profile, Value, Vec<Value>)>>,
 }
 
 #[derive(Clone, Copy)]
@@ -218,6 +218,7 @@ pub(crate) struct Router {
     stats: Arc<Mutex<OnlineStats>>,
     monitor: Option<(Arc<AtomicBool>, thread::Thread)>,
     logs: VecDeque<String>,
+    journal: super::journal::Journal,
     update: Update,
     subscription_refresh: Option<SubscriptionRefresh>,
     subscription_attempts: HashMap<String, Instant>,
@@ -238,11 +239,14 @@ impl Router {
             }
         }
         let settings = super::sources::snapshot(&settings).unwrap_or(settings);
-        let path = storage::resolve(&root, settings["ConfigPath"].as_str().unwrap_or("Profiles/default.yaml"));
-        let (profile,issue)=match Profile::load(&path) {
-            Ok(profile)=>(Some(profile),String::new()),
-            Err(error) if settings.get("ConfigPath").is_some() => (None,format!("Не удалось прочитать сохранённый профиль. {}",error_message(error.as_ref()))),
-            Err(_)=>(None,String::new()),
+        let path = match settings.get("ConfigPath") {
+            Some(Value::Null) => PathBuf::new(),
+            _ => storage::resolve(&root, settings["ConfigPath"].as_str().unwrap_or("Profiles/default.yaml")),
+        };
+        let (profile,issue) = match Profile::load(&path) {
+            Ok(profile) => (Some(profile),String::new()),
+            Err(error) if settings["ConfigPath"].is_string() => (None,format!("Не удалось прочитать сохранённый профиль. {}",error_message(error.as_ref()))),
+            Err(_) => (None,String::new()),
         };
         let servers: Vec<_> = profile.iter().flat_map(Profile::servers).map(describe).collect();
         let mut update = Update::load(&root);
@@ -257,6 +261,7 @@ impl Router {
             path, profile, servers, draft: None, session: None, selected, ping: None, speed: None,
             measured: Arc::new(Mutex::new(Measurements::default())), issue,
             stats: Arc::new(Mutex::new(OnlineStats::default())), monitor:None,
+            journal: Default::default(),
             logs: VecDeque::from(["Запущен самостоятельный модуль Rust.".to_owned()]),
             update, subscription_refresh: None, subscription_attempts:HashMap::new(),
             recovery:Default::default(), network:super::recovery::NetworkWatch::new(),
@@ -265,7 +270,7 @@ impl Router {
     }
 
     pub(crate) fn auto_connect(&self, windows_logon: bool) -> bool {
-        self.settings[if windows_logon { "AutoConnectOnStartup" } else { "AutoConnectOnOpen" }] == true
+        !self.selected.is_empty() && self.settings[if windows_logon { "AutoConnectOnStartup" } else { "AutoConnectOnOpen" }] == true
     }
 
     pub(crate) fn connect_on_startup(&mut self) {
@@ -291,8 +296,24 @@ impl Router {
         };
         let metadata = source["NativeSubscription"]["Metadata"].clone();
         let root = self.root.clone();
+        let path = storage::resolve(&root, text(source, "ConfigPath"));
         self.subscription_refresh = Some(SubscriptionRefresh { source_id:source_id.to_owned(), protected,
-            task:thread::spawn(move || storage::download_cached(&root,&url,&metadata,|profile|Session::validate_tunnel(&root,profile))) });
+            task: thread::spawn(move || {
+                let previous = Profile::load(&path).ok();
+                let mut checked = Vec::new();
+                let (profile, metadata) = storage::download_cached(&root, &url, &metadata, |profile| {
+                    // Validate the final rules on this worker. Keep the provider's
+                    // original list so concurrent user edits (including removals)
+                    // can be replayed against it without resurrecting old rules.
+                    let original = list(&profile.data, "rules").to_vec();
+                    merge_user_rules(profile, previous.as_ref());
+                    let result = Session::validate_tunnel(&root, profile);
+                    checked = list(&profile.data, "rules").to_vec();
+                    profile.set_rules(&original);
+                    result
+                })?;
+                Ok((profile, metadata, checked))
+            }) });
     }
 
     fn collect_subscription(&mut self) {
@@ -305,17 +326,21 @@ impl Router {
             && entry["NativeSubscription"]["ProtectedUrl"].as_str()==Some(job.protected.as_str())).cloned() else { return; };
         let active = self.settings["NativeSourceId"] == job.source_id;
         let result = job.task.join().unwrap_or_else(|_| Err(problem("Обновление подписки прервано.")))
-            .and_then(|(mut profile, mut metadata)| {
-                let previous = if active {self.profile.clone()} else {Profile::load(&storage::resolve(&self.root,text(&target,"ConfigPath"))).ok()};
-                let changed_rules = merge_user_rules(&mut profile,previous.as_ref());
-                if changed_rules {Session::validate_tunnel(&self.root,&profile)?;}
+            .and_then(|(mut profile, mut metadata, checked)| {
+                let inactive = if active { None } else {
+                    Profile::load(&storage::resolve(&self.root,text(&target,"ConfigPath"))).ok()
+                };
+                merge_user_rules(&mut profile, if active { self.profile.as_ref() } else { inactive.as_ref() });
+                if list(&profile.data, "rules") != checked {
+                    Session::validate_tunnel(&self.root, &profile)?;
+                }
                 let protected = metadata.as_object_mut().and_then(|object|object.remove("ProtectedUpdateUrl"))
                     .and_then(|value|value.as_str().map(str::to_owned)).unwrap_or(job.protected);
                 if active {self.set_profile_for(profile,Some((protected,metadata)),true,Some(target))}
                 else {self.cache_subscription(profile,protected,metadata,target)}
             });
         match result {
-            Ok(()) => self.log("Подписка обновлена; сохранённые маршруты сохранены."),
+            Ok(()) => self.log("Подписка обновлена. Пользовательские маршруты сохранены."),
             Err(error) => {
                 let message = format!("Не удалось обновить подписку. Рабочий профиль сохранён. {}",error_message(error.as_ref()));
                 self.log(&message);
@@ -342,11 +367,7 @@ impl Router {
             if changed{let _=fs::remove_file(path);}return Err(error);
         }
         self.settings=settings;
-        if old.parent()==Some(self.root.join("Profiles").as_path())
-            && old.file_name().and_then(|s|s.to_str()).is_some_and(|s|s.starts_with("native-")&&s.ends_with(".yaml"))
-            && !list(&self.settings,"NativeSources").iter().any(|entry|storage::resolve(&self.root,text(entry,"ConfigPath"))==old) {
-            let _=fs::remove_file(old);
-        }
+        self.discard_unused_cache(&old);
         Ok(())
     }
 
@@ -372,15 +393,13 @@ impl Router {
         }
         if self.subscription_refresh.is_none() {
             let now_ms=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
-            if let Ok(settings)=super::sources::snapshot(&self.settings) {
-                let due=list(&settings,"NativeSources").iter().find(|entry| {
-                    let id=text(entry,"id");
-                    entry["NativeSubscription"]["ProtectedUrl"].is_string()
-                        && self.subscription_attempts.get(id).is_none_or(|last|last.elapsed()>=Duration::from_secs(900))
-                        && subscription_due(&entry["NativeSubscription"]["Metadata"],now_ms)
-                }).map(|entry|text(entry,"id").to_owned());
-                if let Some(id)=due {self.start_refresh(&id);}
-            }
+            let due=list(&self.settings,"NativeSources").iter().find(|entry| {
+                let id=text(entry,"id");
+                entry["NativeSubscription"]["ProtectedUrl"].is_string()
+                    && self.subscription_attempts.get(id).is_none_or(|last|last.elapsed()>=Duration::from_secs(900))
+                    && subscription_due(&entry["NativeSubscription"]["Metadata"],now_ms)
+            }).map(|entry|text(entry,"id").to_owned());
+            if let Some(id)=due {self.start_refresh(&id);}
         }
     }
 
@@ -461,6 +480,7 @@ impl Router {
     }
 
     fn stop_session(&mut self) {
+        self.journal = Default::default();
         if let Some(test) = self.speed.take() { test.cancel(); }
         self.stop_monitor();
         let batch = self.ping.take();
@@ -621,10 +641,6 @@ impl Router {
             None if source.is_none() => settings["NativeSourceId"].as_str().unwrap_or_default().to_owned(),
             None => random_token()?,
         };
-        if settings["NativeSources"].as_array().is_some_and(|a| a.len()>=32)
-            && !settings["NativeSources"].as_array().unwrap().iter().any(|e|e["id"]==new_id) {
-            return Err(problem("Достигнут лимит 32 сохранённых профилей."));
-        }
         settings["NativeSourceId"] = json!(if new_id.is_empty() {random_token()?} else {new_id});
         if let Some(value) = destination {settings["FullTunnel"]=value["FullTunnel"].clone();}
         settings["NativeSelected"] = json!(chosen);
@@ -673,11 +689,7 @@ impl Router {
         // Only remove an obsolete managed file after committing the replacement,
         // and only if no saved source still uses it. User files are never removed.
         for old in [Some(previous_path),obsolete].into_iter().flatten() {
-            if old.parent()==Some(self.root.join("Profiles").as_path())
-                && old.file_name().and_then(|s|s.to_str()).is_some_and(|s|s.starts_with("native-") && s.ends_with(".yaml"))
-                && !list(&self.settings,"NativeSources").iter().any(|e|storage::resolve(&self.root,text(e,"ConfigPath"))==old) {
-                let _=fs::remove_file(old);
-            }
+            self.discard_unused_cache(&old);
         }
         self.selected = chosen;
         if changed {
@@ -689,6 +701,70 @@ impl Router {
         self.issue.clear();
         if let Some(session) = session { self.install_session(session); }
         self.log("Профиль VPN загружен.");
+        Ok(())
+    }
+
+    fn discard_unused_cache(&self, old: &Path) {
+        let folder = self.root.join("Profiles");
+        let Some(id) = old.file_name().and_then(|f| f.to_str())
+            .and_then(|f| f.strip_prefix("native-")).and_then(|f| f.strip_suffix(".yaml")) else { return };
+        use std::os::windows::fs::MetadataExt;
+        if old.parent() != Some(folder.as_path()) || id.len() != 12 || !id.bytes().all(|b| b.is_ascii_hexdigit())
+            || !folder.symlink_metadata().is_ok_and(|m| m.is_dir() && m.file_attributes() & 0x400 == 0)
+            || !old.symlink_metadata().is_ok_and(|m| m.is_file() && m.file_attributes() & 0x400 == 0) { return; }
+        let Ok(real) = old.canonicalize() else { return };
+        if !list(&self.settings,"NativeSources").iter().any(|e| {
+            let path = storage::resolve(&self.root, text(e,"ConfigPath"));
+            normalized(&path) == normalized(old) || path.canonicalize().is_ok_and(|p|normalized(&p)==normalized(&real))
+        }) {
+            let _ = fs::remove_file(old);
+        }
+    }
+
+    fn remove_source(&mut self, id: &str) -> Result<()> {
+        self.require_saved_routes()?;
+        let mut settings = super::sources::snapshot(&self.settings)?;
+        let current = settings["NativeSourceId"] == id;
+        if current && (self.session.is_some() || self.recovery.pending()
+            || self.ping.as_ref().is_some_and(|batch| !batch.task.is_finished())
+            || self.speed.as_ref().is_some_and(speed::Test::running)) {
+            return Err(problem("Профиль используется. Выбери другой профиль или заверши подключение и замеры."));
+        }
+        if self.subscription_refresh.as_ref().is_some_and(|job| job.source_id == id) {
+            return Err(problem("Дождись завершения обновления этого профиля."));
+        }
+        let entries = settings["NativeSources"].as_array_mut().expect("source snapshot");
+        let index = entries.iter().position(|row| !id.is_empty() && row["id"] == id)
+            .ok_or_else(||problem("Сохранённый профиль не найден."))?;
+        let removed = entries.remove(index);
+        let old = storage::resolve(&self.root, text(&removed, "ConfigPath"));
+        if !entries.iter().any(|entry| normalized(&storage::resolve(&self.root,text(entry,"ConfigPath"))) == normalized(&old)) {
+            for field in ["ProfileSubscriptions","ProfileSelections"] {
+                if let Some(map) = settings.get_mut(field).and_then(Value::as_object_mut) {
+                    map.retain(|path,_| normalized(&storage::resolve(&self.root,path)) != normalized(&old));
+                }
+            }
+        }
+        if current {
+            // Do not silently select a different provider on the next launch.
+            for field in ["ConfigPath","NativeSourceId","NativeSubscription","NativeSelected"] {
+                settings[field] = Value::Null;
+            }
+        }
+        storage::save_file(&self.root.join("native-settings.json"), &serde_json::to_vec_pretty(&settings)?)?;
+        self.settings = settings;
+        self.subscription_attempts.remove(id);
+        if current {
+            self.disconnect();
+            self.profile = None;
+            self.path = PathBuf::new();
+            self.servers.clear();
+            self.selected.clear();
+            self.measured = Arc::new(Mutex::new(Measurements::default()));
+            self.issue.clear();
+        }
+        self.discard_unused_cache(&old);
+        self.log("Сохранённый профиль удалён.");
         Ok(())
     }
 
@@ -721,13 +797,7 @@ impl Router {
             .and_then(|path|Profile::load(&storage::resolve(&self.root,path)).ok());
         let previous_metadata=saved.as_ref().map(|entry|entry["NativeSubscription"]["Metadata"].clone()).unwrap_or_default();
         let (profile, mut metadata) = storage::download_cached(&self.root, source, &previous_metadata, |profile| {
-            if let Some(previous) = &previous {
-                let mut rules = list(&profile.data, "rules").to_vec();
-                for rule in list(&previous.data, "rules").iter().rev().filter(|rule| editable(rule).is_some() && !list(&previous.data,"morphocyte-provider-rules").contains(rule)) {
-                    if !rules.contains(rule) { rules.insert(0,rule.clone()); }
-                }
-                profile.set_rules(&rules);
-            }
+            merge_user_rules(profile, previous.as_ref());
             Session::validate_tunnel(&self.root, profile)
         })?;
         let protected=metadata.as_object_mut().and_then(|object|object.remove("ProtectedUpdateUrl"))
@@ -883,8 +953,10 @@ impl Router {
         };
         let preferences = json!({"theme":self.settings["Theme"],"interfaceScale":self.settings["InterfaceScale"].as_f64().unwrap_or(1.0),
             "animationsEnabled":self.settings["AnimationsEnabled"] != false,
-            "autoCheckUpdates":self.settings["AutoCheckUpdates"] == true,"launchAtSignIn":self.launch_at_sign_in,"autoConnectOnOpen":self.auto_connect(false),
-            "autoConnectOnStartup":self.launch_at_sign_in && self.auto_connect(true),"autoReconnect":true,"profilePath":self.path.to_string_lossy(),
+            "autoCheckUpdates":self.settings["AutoCheckUpdates"] == true,"launchAtSignIn":self.launch_at_sign_in,
+            "autoConnectOnOpen":self.settings["AutoConnectOnOpen"] == true,
+            "autoConnectOnStartup":self.launch_at_sign_in && self.settings["AutoConnectOnStartup"] == true,
+            "autoReconnect":true,"profilePath":self.path.to_string_lossy(),
             "corePath":self.root.join("ThirdPartySource/Engine/sing-box.exe").to_string_lossy(),
             "updateMessage":self.update.message(),"atlasVersion":env!("CARGO_PKG_VERSION")});
         let subscription = self.source().and_then(|value| value.get("Metadata")).map(storage::subscription_view);
@@ -1035,6 +1107,7 @@ impl Router {
                     self.set_profile_for(Profile::load(&path)?,None,false,Some(json!({"id":random_token()?,"FullTunnel":self.settings["FullTunnel"]})))?;
                 }
             }
+            "source_remove" => self.remove_source(text(request,"sourceId"))?,
             "source_select" => {
                 self.require_saved_routes()?;
                 let settings=super::sources::snapshot(&self.settings)?;
@@ -1073,25 +1146,16 @@ impl Router {
                 }
             }
             "connections" => {
-                let Some(session) = &self.session else { return Ok(json!([])); };
-                let data = session.api("connections")?;
-                return Ok(json!(list(&data,"connections").iter().take(500).map(|entry| {
-                    let metadata = &entry["metadata"];
-                    let host = text(metadata,"host");
-                    let host = if host.is_empty() { text(metadata,"destinationIP") } else { host };
-                    let path = text(metadata,"processPath");
-                    let port = metadata["destinationPort"].as_u64().or_else(|| text(metadata, "destinationPort").parse().ok())
-                        .and_then(|port| u16::try_from(port).ok()).filter(|port| *port != 0);
-                    let destination = match port {
-                        Some(port) if !host.is_empty() => host.parse::<IpAddr>()
-                            .map(|ip| SocketAddr::new(ip, port).to_string()).unwrap_or_else(|_| format!("{host}:{port}")),
-                        _ => host.to_owned(),
-                    };
-                    json!({"process":path.rsplit(['\\','/']).next().unwrap_or_default(),
-                        "address":host,"destination":destination,
-                        "network":text(metadata,"network").to_uppercase(),"rule":entry["rule"],
-                        "route":list(entry,"chains").iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ← ")})
-                }).collect::<Vec<_>>()));
+                self.journal = Default::default();
+                if let Some(session) = &self.session {
+                    self.journal = super::journal::Journal::from_controller(session.api("connections")?);
+                }
+                return Ok(self.journal.page(request));
+            }
+            "journal_page" => return Ok(self.journal.page(request)),
+            "journal_close" => {
+                self.journal = Default::default();
+                return Ok(Value::Null);
             }
             "create_template" => {
                 let template = json!({"proxies":[],"proxy-groups":[],"rules":["MATCH,DIRECT"]});
@@ -1111,14 +1175,14 @@ fn subscription_due(metadata:&Value,now_ms:u64)->bool {
     now_ms.saturating_sub(checked)>=hours*3_600_000
 }
 
-fn merge_user_rules(profile:&mut Profile,previous:Option<&Profile>)->bool {
+fn merge_user_rules(profile:&mut Profile,previous:Option<&Profile>) {
     let mut rules=list(&profile.data,"rules").to_vec();
     if let Some(previous)=previous {
         for rule in list(&previous.data,"rules").iter().rev().filter(|rule|editable(rule).is_some()&&!list(&previous.data,"morphocyte-provider-rules").contains(rule)) {
             if !rules.contains(rule) {rules.insert(0,rule.clone());}
         }
     }
-    let changed=rules!=list(&profile.data,"rules");profile.set_rules(&rules);changed
+    profile.data["rules"] = Value::Array(rules);
 }
 
 fn normalized(path: &Path) -> String { path.to_string_lossy().replace('/', "\\").to_lowercase() }
@@ -1182,10 +1246,9 @@ fn describe(node: &Value) -> Value {
             .map_or("",|(_,code)| code).to_owned()
     });
     let label = match kind {
-        "xray-profile" => "XRAY / АВТО / JSON",
-        "xray" if name.contains("Hysteria") => "HYSTERIA2 / QUIC / JSON",
-        "xray" => "XRAY / JSON",
-        _ => kind,
+        "xray-profile" | "xray" => super::runtime::xray_label(node),
+        "sing-box" => text(node, "sing-box-type").to_owned(),
+        _ => kind.to_owned(),
     };
     json!({"name":name,"title":name,"details":label.to_uppercase(),"countryCode":code})
 }
@@ -1392,13 +1455,13 @@ mod tests {
         updated.data["proxies"][0]["port"] = json!(2);
         let downloaded = updated.clone();
         router.subscription_refresh = Some(SubscriptionRefresh { source_id:"test-source".into(), protected:"current".into(),
-            task:thread::spawn(move || Ok((downloaded,json!({})))) });
+            task:thread::spawn(move || Ok((downloaded,json!({}),vec![json!("MATCH,DIRECT")]))) });
         finish(&mut router);
         assert_eq!(router.profile.as_ref().unwrap().data, updated.data);
         assert!(router.path.is_file());
         assert_eq!(router.selected, "cached");
         router.subscription_refresh = Some(SubscriptionRefresh { source_id:"test-source".into(), protected:"superseded".into(),
-            task:thread::spawn(move || Ok((cached,json!({})))) });
+            task:thread::spawn(move || Ok((cached,json!({}),vec![]))) });
         finish(&mut router);
         assert_eq!(router.profile.as_ref().unwrap().data, updated.data);
         assert!(router.issue.is_empty());
@@ -1484,6 +1547,72 @@ mod lifecycle_tests {
         assert!(subscription_due(&json!({"checkedAt":stamp}),stamp+86_400_000));
     }
     #[test]
+    fn removing_sources_keeps_shared_and_external_files_and_respects_in_use_profiles() {
+        let root = std::env::temp_dir().join(format!("atlas-sources-{}",random_token().unwrap()));
+        fs::create_dir(&root).unwrap();
+        let mut router = Router::load(root.clone(),0);
+        let profile = Profile{data:json!({"proxies":[{"type":"ss","name":"saved","server":"example.test","port":443,"cipher":"aes-128-gcm","password":"test"}],"rules":[]})};
+        router.set_profile(profile.clone(),None,true).unwrap();
+        let file = router.path.clone();
+        let current = text(&router.settings,"NativeSourceId").to_owned();
+        let mut shared = router.settings["NativeSources"][0].clone();
+        shared["id"] = json!("shared");
+        let external = root.join("Profiles/native-personal.yaml");
+        fs::write(&external,b"original").unwrap();
+        let entries = router.settings["NativeSources"].as_array_mut().unwrap();
+        entries.push(shared);
+        entries.push(json!({"id":"external","ConfigPath":"Profiles/native-personal.yaml"}));
+        for n in 0..31 { entries.push(json!({"id":format!("entry-{n}")})); }
+        assert_eq!(entries.len(),34);
+        router.set_profile_for(profile.clone(),None,true,Some(json!({"id":"extra"}))).unwrap();
+        assert_eq!(list(&router.settings,"NativeSources").len(),35);
+        router.remove_source("extra").unwrap();
+        assert!(file.exists());
+        router.set_profile_for(profile.clone(),None,true,Some(json!({"id":current,"ConfigPath":file}))).unwrap();
+        router.draft = Some(profile);
+        assert!(router.remove_source("external").is_err());
+        router.draft = None;
+        router.execute(&json!({"op":"source_remove","sourceId":"external"})).unwrap();
+        assert!(external.exists());
+        assert!(router.remove_source("external").is_err());
+        router.recovery.manual(true);
+        router.recovery.schedule(Instant::now());
+        assert!(router.remove_source(&current).is_err());
+        router.remove_source("shared").unwrap();
+        assert!(file.exists());
+        router.disconnect();
+        router.settings["AutoConnectOnOpen"] = json!(true);
+        router.remove_source(&current).unwrap();
+        assert!(!file.exists());
+        drop(router);
+        let mut again = Router::load(root.clone(),0);
+        // Keep the saved preference visible even though there is nothing to connect yet.
+        assert_eq!(again.execute(&json!({"op":"state"})).unwrap()["preferences"]["autoConnectOnOpen"], true);
+        assert!(again.profile.is_none() && again.selected.is_empty() && !again.auto_connect(false));
+        assert_eq!(list(&again.settings,"NativeSources").len(),31);
+        drop(again);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn removal_fails_without_losing_the_profile_if_saving_is_blocked() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = std::env::temp_dir().join(format!("atlas-remove-{}",random_token().unwrap()));
+        fs::create_dir(&root).unwrap();
+        let mut router = Router::load(root.clone(),0);
+        let profile = Profile{data:json!({"proxies":[{"type":"ss","name":"test","server":"example.test","port":443}],"rules":[]})};
+        router.set_profile(profile,None,true).unwrap();
+        let current = text(&router.settings,"NativeSourceId").to_owned();
+        let lock = fs::OpenOptions::new().read(true).share_mode(0).open(root.join("native-settings.json")).unwrap();
+        assert!(router.remove_source(&current).is_err());
+        assert!(router.path.is_file() && router.profile.is_some());
+        assert_eq!(router.settings["NativeSourceId"],current);
+        drop(lock);
+        drop(router);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn inactive_source_updates_keep_active_profile_drafts_and_selections() {
         let root=std::env::temp_dir().join(format!("atlas-schedule-{}",random_token().unwrap()));fs::create_dir(&root).unwrap();
         let profile=|name:&str|Profile{data:json!({"proxies":[{"name":name,"type":"ss","server":"example.test","port":443,"cipher":"aes-128-gcm","password":"test"}],"rules":[]})};
@@ -1491,9 +1620,9 @@ mod lifecycle_tests {
         router.set_profile(profile("active"),None,true).unwrap();
         router.settings=super::super::sources::snapshot(&router.settings).unwrap();
         let active_id=router.settings["NativeSourceId"].clone();let active_path=router.path.clone();
-        let old=root.join("Profiles/native-inactive.yaml");storage::save_file(&old,serde_yaml_ng::to_string(&profile("old").data).unwrap().as_bytes()).unwrap();
+        let old=root.join("Profiles/native-0123456789ab.yaml");storage::save_file(&old,serde_yaml_ng::to_string(&profile("old").data).unwrap().as_bytes()).unwrap();
         let secret=storage::protect_url("https://example.test/no-network").unwrap();
-        let target=json!({"id":"inactive","ConfigPath":"Profiles/native-inactive.yaml","NativeSelected":"old","FullTunnel":true,"NativeSubscription":{"ProtectedUrl":secret}});
+        let target=json!({"id":"inactive","ConfigPath":"Profiles/native-0123456789ab.yaml","NativeSelected":"old","FullTunnel":true,"NativeSubscription":{"ProtectedUrl":secret}});
         router.settings["NativeSources"].as_array_mut().unwrap().push(target.clone());
         router.draft=Some(profile("unsaved"));
         router.cache_subscription(profile("new"),secret,json!({"checkedAt":42,"updateIntervalHours":1}),target).unwrap();

@@ -332,6 +332,7 @@
         <div class="a-profile"><span><i data-lucide="layers" aria-hidden="true">▱</i></span><div><b>Моя подписка</b><small data-subscription-updated>Обновлена сегодня в 21:40</small></div></div>
         <div class="a-subscription-actions">
           <small>12,8 ГБ / 100 ГБ</small>
+          <button class="a-button cursor-interaction" type="button" data-manage-sources hidden>Удалить профиль…</button>
           <button class="a-button cursor-interaction" type="button" data-refresh>Обновить</button>
           <button class="a-button cursor-interaction" type="button" data-subscription-toggle aria-expanded="false" aria-controls="atlas-subscription-details"><span>Подробнее</span><i data-lucide="chevron-down" aria-hidden="true">⌄</i></button>
         </div>
@@ -406,7 +407,11 @@
       <p class="a-empty" style="padding-inline:10px" data-no-connections hidden>Активных соединений нет</p>
     </div>
     <div id="atlas-log-details" class="a-log-details" data-log-details-panel hidden></div>
-    <p class="a-journal-status" style="margin-top:8px" data-log-status></p>
+    <div class="a-journal-status a-journal-paging">
+      <span data-log-status role="status"></span>
+      <button class="a-button" type="button" data-log-prev hidden>Назад</button>
+      <button class="a-button" type="button" data-log-next hidden>Далее</button>
+    </div>
     <p class="a-journal-status" data-log-route-status role="status" hidden></p>
     <div class="a-text-log" data-text-log hidden><h2>События</h2><ol class="a-list" data-events aria-label="События подключения"></ol></div>
   </section>
@@ -730,6 +735,7 @@ OF THIS SOFTWARE.
 
       function renderGlobe() {
         drawToken = 0;
+        if (globePainted && (document.hidden || globe.closest("[data-screen]")?.hidden || window.atlasIsHidden?.())) return;
         const width = globe.clientWidth;
         const height = globe.clientHeight;
         if (!width || !height) return;

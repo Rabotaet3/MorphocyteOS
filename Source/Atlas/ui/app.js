@@ -29,7 +29,6 @@
     if (!countriesByCode.has(code)) countriesByCode.set(code, countryIndex.get(iso));
   }
   const countryCenters = new Map();
-  const connectionNames = new Intl.Collator("ru");
   let animationsEnabled = window.morphocyteStartup?.animationsEnabled !== false;
   app.dataset.animations = animationsEnabled ? "on" : "off";
   const stackedLayout = matchMedia("(max-width: 665px)");
@@ -58,7 +57,11 @@
   let drawerReturn;
   let signature = "";
   let ruleSignature = "";
-  let connections = [];
+  const emptyJournal = { rows: [], page: 0, offset: 0, matched: 0, total: 0 };
+  let journal = emptyJournal;
+  let journalTicket = 0;
+  let journalSearch;
+  let legacyConnections = null;
   let logKey = null;
   let logSort = "";
   let logReverse = false;
@@ -230,6 +233,13 @@
     tabIndicator.style.height = tab.offsetHeight + "px";
     tabIndicator.hidden = false;
   }
+  function releaseGlobe() {
+    if (!globePainted || !canvas.width) return;
+    cancelAnimationFrame(drawToken);
+    drawToken = 0;
+    canvas.width = canvas.height = 0;
+  }
+
   function go(page) {
     if (state.page === page) return;
     const previous = state.page;
@@ -244,6 +254,16 @@
     for (const animation of pageAnimations) animation.cancel();
     pageAnimations = [];
     state.page = page;
+    if (previous === "log") {
+      clearTimeout(journalSearch);
+      journalTicket++;
+      journal = emptyJournal;
+      legacyConnections = null;
+      logUpdated = "";
+      logKey = null;
+      renderJournal();
+      if (snapshot?.nativePreview) void rpc("journal_close").catch(error => report(error.message));
+    }
     if (previous === "routes") setProcessPicker(false);
     if (fromHome) { stopCamera(); closePicker(); }
     for (const screen of all("[data-screen]")) {
@@ -277,6 +297,7 @@
         pageAnimations.push(workEffect);
         workEffect.onfinish = () => {
           if (state.page === page) outgoing.hidden = true;
+          if (state.page !== "home") releaseGlobe();
           workEffect.cancel();
         };
         flyGlobe(toHome ? 0 : 1, timing.duration);
@@ -296,6 +317,7 @@
       }
     } else globeFlight = 0;
     if (toHome) scheduleDraw();
+    else if (!fromHome || !animationsEnabled || document.hidden) releaseGlobe();
     if (page === "log") renderJournal();
   }
 
@@ -546,11 +568,7 @@
     if (!processPicker.inert) renderProcesses();
   }
   function renderJournal() {
-    const query = $("[data-log-search]").value.toLocaleLowerCase("ru-RU").trim();
-    const rows = connections.filter(row => [row.process, row.destination, row.network, row.rule, row.route].join(" ").toLocaleLowerCase("ru-RU").includes(query));
-    const fields = { process: "process", address: "destination", protocol: "network", rule: "rule", route: "route" };
-    const sortField = fields[logSort];
-    if (sortField) rows.sort((a, b) => connectionNames.compare(a[sortField] ?? "", b[sortField] ?? "") * (logReverse ? -1 : 1));
+    const { rows, offset, matched, total } = journal;
     for (const button of all("[data-log-sort]")) button.setAttribute("aria-pressed", String(logSort === button.dataset.logSort));
     $("[data-connections]").replaceChildren(...rows.map((connection, index) => {
       const row = make("tr");
@@ -566,12 +584,22 @@
       row.insertCell().append(route);
       return row;
     }));
-    filteredConnections = rows;
     $("[data-no-connections]").hidden = !!rows.length;
     $("[data-log-more]").disabled = !rows.includes(logKey);
-    if (!rows.includes(logKey)) $("[data-log-details-panel]").hidden = true;
-    $("[data-log-status]").textContent = "Соединения: " + rows.length + (logUpdated ? " · " + logUpdated : "");
-    renderEvents();
+    if (!rows.includes(logKey)) {
+      const details = $("[data-log-details-panel]");
+      details.hidden = true;
+      details.textContent = "";
+      $("[data-log-more]").setAttribute("aria-expanded", "false");
+    }
+    const end = offset + rows.length;
+    const prev = $("[data-log-prev]"), next = $("[data-log-next]");
+    prev.hidden = next.hidden = offset === 0 && end === matched;
+    prev.disabled = offset === 0;
+    next.disabled = end >= matched;
+    const range = prev.hidden ? String(matched) : (offset + 1) + "–" + end + " из " + matched;
+    $("[data-log-status]").textContent = "Соединения " + range + (matched !== total ? " · Всего " + total : "") +
+      (logUpdated ? " · " + logUpdated : "");
   }
   let renderedLogs = "";
   function renderEvents() {
@@ -595,7 +623,6 @@
     }));
     list.scrollTop = atEnd ? list.scrollHeight : offset;
   }
-  let filteredConnections = [];
   function setBusy(element, waiting) {
     if (waiting) element.setAttribute("aria-busy", "true");
     else element.removeAttribute("aria-busy");
@@ -634,6 +661,7 @@
     renderPickerControl();
     const library=$("[data-source-library]");
     if (library) library.disabled=busy || updating || Boolean(snapshot?.pingRunning || snapshot?.speedRunning);
+    $("[data-manage-sources]").disabled = busy || updating;
     for (const refresh of all("[data-refresh]")) {
       refresh.disabled = updating || snapshot?.subscriptionRefreshing;
       setBusy(refresh, operation?.control === "refresh" || snapshot?.subscriptionRefreshing);
@@ -724,8 +752,11 @@
     const library = $("[data-source-library]");
     if (library) {
       const entries=value.sources ?? [];
-      library.closest("label").hidden=entries.length<2;
-      if (JSON.stringify(old?.sources)!==JSON.stringify(entries)) library.replaceChildren(...entries.map(entry=>new Option(entry.title,entry.id)));
+      library.closest("label").hidden = !entries.length || (entries.length === 1 && !!value.sourceId);
+      $("[data-manage-sources]").hidden = !value.nativePreview || !entries.length;
+      if (JSON.stringify(old?.sources) !== JSON.stringify(entries) || old?.sourceId !== value.sourceId) {
+        library.replaceChildren(...sourceOptions(entries, !value.sourceId));
+      }
       library.value=value.sourceId ?? "";
       library.disabled=Boolean(value.pingRunning || value.speedRunning || operation);
     }
@@ -820,11 +851,30 @@
     void saveTheme();
   }
   const command = (op, args, feedback) => action(async () => install(await rpc(op, args)), feedback);
-  const loadConnections = async () => {
-    connections = await rpc("connections");
-    logUpdated = new Date().toLocaleTimeString("ru-RU");
+  async function fetchJournal(refresh, page = 0) {
+    clearTimeout(journalSearch);
+    const ticket = ++journalTicket;
+    const query = $("[data-log-search]").value.trim().toLowerCase();
+    const result = !refresh && legacyConnections ? legacyConnections :
+      await rpc(refresh ? "connections" : "journal_page", { query, sort: logSort, reverse: logReverse, page });
+    if (ticket !== journalTicket || state.page !== "log") return;
+    if (Array.isArray(result)) {
+      // The legacy backend returns a flat list and has no journal_page operation.
+      legacyConnections = result;
+      const fields = ["process", "destination", "network", "rule", "route"];
+      const field = ({address:"destination", protocol:"network"})[logSort] || logSort;
+      const rows = result.filter(row => fields.map(key => row[key]).join(" ").toLowerCase().includes(query));
+      if (field) rows.sort((a,b) => String(a[field] ?? "").localeCompare(String(b[field] ?? ""), "ru") * (logReverse ? -1 : 1));
+      const offset = page * 100;
+      journal = { rows:rows.slice(offset,offset+100), offset, page, total:result.length, matched:rows.length };
+    } else journal = result;
+    logKey = null;
+    if (refresh) logUpdated = new Date().toLocaleTimeString("ru-RU");
     renderJournal();
-  };
+    $(".a-connection-table").scrollTop = 0;
+  }
+  const loadConnections = () => fetchJournal(true);
+  const showJournal = (page = 0) => fetchJournal(false, page).catch(error => report(error.message));
   function togglePower() {
     if (snapshot?.requiresElevation && !snapshot?.tracked) {
       report("");
@@ -884,6 +934,56 @@
   const themePicker = $("[data-theme-choice]");
   $("[data-source-library]")?.addEventListener("change", async event => {
     await action(async () => install(await rpc("source_select",{sourceId:event.target.value})));
+  });
+  function sourceOptions(entries, placeholder) {
+    const options = entries.map((entry, index) => new Option((index + 1) + ". " + entry.title, entry.id));
+    if (placeholder) {
+      const first = new Option("Выбери профиль", "");
+      first.disabled = true;
+      options.unshift(first);
+    }
+    return options;
+  }
+  const removeDialog = $("[data-remove-dialog]");
+  const removeChoice = $("[data-remove-choice]");
+  const confirmRemoval = $("[data-remove-confirm]");
+  let removing = false;
+  function showRemovalStatus() {
+    const current = removeChoice.value === snapshot.sourceId;
+    const reason = snapshot.dirty ? "Сначала примени изменения маршрутов." :
+      current && (snapshot.online || snapshot.reconnecting || snapshot.pingRunning || snapshot.speedRunning)
+        ? "Этот профиль используется. Выбери другой или заверши подключение и замеры." : "";
+    confirmRemoval.disabled = removing || !removeChoice.value || !!reason;
+    $("[data-remove-status]").textContent = reason || (current ? "После удаления нужно будет выбрать другой профиль." : "");
+  }
+  $("[data-manage-sources]").addEventListener("click", () => {
+    removeChoice.replaceChildren(...sourceOptions(snapshot.sources, true));
+    removeChoice.value = "";
+    showRemovalStatus();
+    removeDialog.showModal();
+  });
+  removeChoice.addEventListener("change", showRemovalStatus);
+  for (const cancel of all("[data-remove-cancel]")) cancel.addEventListener("click", () => { if (!removing) removeDialog.close(); });
+  removeDialog.addEventListener("cancel", event => { if (removing) event.preventDefault(); });
+  $("[data-remove-form]").addEventListener("submit", async event => {
+    event.preventDefault();
+    showRemovalStatus();
+    if (confirmRemoval.disabled || busy) return;
+    const sourceId = removeChoice.value;
+    removing = removeChoice.disabled = confirmRemoval.disabled = true;
+    try {
+      await action(async () => {
+        try {
+          install(await rpc("source_remove", { sourceId }));
+          removeDialog.close();
+          announce("Профиль удалён");
+        } catch (error) {
+          $("[data-remove-status]").textContent = error.message;
+        }
+      });
+    } finally {
+      removing = removeChoice.disabled = confirmRemoval.disabled = false;
+    }
   });
   const sourceDialog = $("[data-source-dialog]");
   const updateDialog = $("[data-update-dialog]");
@@ -1060,9 +1160,15 @@
   for (const tab of tabs) tabObserver.observe(tab);
   renderServerLists();
   renderOperations();
-  window.atlasHidden = () => { interfaceHidden = true; };
+  window.atlasIsHidden = () => interfaceHidden;
+  window.atlasHidden = () => { interfaceHidden = true; releaseGlobe(); };
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) releaseGlobe();
+    else if (!interfaceHidden && state.page === "home") scheduleDraw();
+  });
   window.atlasShown = () => {
     interfaceHidden = false;
+    if (state.page === "home") scheduleDraw();
     void pollState();
     playIntro();
   };
@@ -1129,6 +1235,8 @@
     }, { control: "apply", message: "Проверяю правила VPN…" });
     else if (has("diagnostics-export")) command("diagnostics_export");
     else if (has("log-refresh")) action(loadConnections);
+    else if (has("log-prev")) showJournal(journal.page - 1);
+    else if (has("log-next")) showJournal(journal.page + 1);
     else if (has("check-connection")) action(async () => {
       const result = await rpc("check");
       install(result.state);
@@ -1138,9 +1246,9 @@
       const key = button.dataset.logSort;
       logReverse = key === logSort && !logReverse;
       logSort = key;
-      renderJournal();
+      showJournal();
     } else if (has("connection")) {
-      logKey = filteredConnections[Number(button.dataset.connection)];
+      logKey = journal.rows[Number(button.dataset.connection)];
       renderJournal();
     } else if (has("log-more") && logKey) {
       const details = $("[data-log-details-panel]");
@@ -1203,7 +1311,10 @@
   });
   $("[data-server-search]").addEventListener("input", renderServerLists);
   $("[data-full-server-search]").addEventListener("input", renderServerLists);
-  $("[data-log-search]").addEventListener("input", renderJournal);
+  $("[data-log-search]").addEventListener("input", () => {
+    clearTimeout(journalSearch);
+    journalSearch = setTimeout(() => showJournal(), 120);
+  });
   $("[data-add-rule]").addEventListener("submit", event => {
     event.preventDefault();
     const form = event.currentTarget;
@@ -1219,7 +1330,7 @@
   });
   $("[data-connections]").addEventListener("change", event => {
     const select = event.target;
-    const connection = filteredConnections[Number(select.dataset.connection)];
+    const connection = journal.rows[Number(select.dataset.connection)];
     const route = select.value;
     if (!connection || route === "current") return;
     select.value = "current";
