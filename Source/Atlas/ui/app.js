@@ -49,7 +49,9 @@
   const tabs = all("nav [data-page]");
   const nav = tabs[0].parentElement;
   const tabIndicator = $("[data-nav-indicator]");
-  let polling = false;
+  let activePoll = null;
+  let pollTimer = 0;
+  let pollPeriod = 0;
   let mutation = 0;
   let pendingTheme = null;
   let savingTheme = false;
@@ -100,12 +102,11 @@
   let interfaceHidden = false;
   const requests = new Map();
   let requestId = 0;
-  function rpc(op, args = {}) {
+  function rpc(op, args = {}, id = ++requestId) {
     if (!window.ipc) return Promise.reject(new Error("Открой приложение Морфоцит OS."));
     if (op === "subscription_save" && new TextEncoder().encode(args.url ?? "").byteLength > 8 * 1024 * 1024)
       return Promise.reject(new Error("Профиль превышает допустимый размер 8 МБ."));
     return new Promise((resolve, reject) => {
-      const id = ++requestId;
       requests.set(id, { resolve, reject });
       try {native({ ...args, id, op });}
       catch (error) {requests.delete(id);reject(error);}
@@ -114,7 +115,8 @@
   window.atlasReply = reply => {
     const pending = requests.get(reply.id);
     if (!pending) {
-      if (!reply.ok) report(reply.error);
+      // Positive IDs belong to page requests. Retired polls may reply after resume.
+      if (!reply.ok && !(reply.id > 0 && reply.id <= requestId)) report(reply.error);
       return;
     }
     requests.delete(reply.id);
@@ -676,6 +678,7 @@
     if (!value) return;
     const old = snapshot;
     snapshot = value;
+    syncPollTimer();
     if (value.nativePreview && !old) {
       processToggle.hidden = false;
       $("[data-animation-settings]").hidden = false;
@@ -821,17 +824,37 @@
       void saveTheme();
     }
   }
+  function syncPollTimer() {
+    const active = snapshot?.speedRunning || snapshot?.pingRunning || snapshot?.subscriptionRefreshing;
+    const period = interfaceHidden || document.hidden ? 0 : active ? 400 : 2500;
+    if (pollPeriod === period) return;
+    clearInterval(pollTimer);
+    pollPeriod = period;
+    pollTimer = period ? setInterval(pollState, period) : 0;
+  }
+  function retirePoll() {
+    if (!activePoll) return;
+    const { id } = activePoll;
+    activePoll = null;
+    const pending = requests.get(id);
+    requests.delete(id);
+    pending?.resolve(null);
+  }
   async function pollState() {
-    if (interfaceHidden || busy || polling) return;
+    if (interfaceHidden || busy || (document.hidden && snapshot)) return;
+    // WebView can suspend before the reply arrives. Reuse the normal timer for recovery.
+    if (activePoll && performance.now() - activePoll.started < 10000) return;
+    retirePoll();
     const revision = mutation;
-    polling = true;
+    const poll = { id: ++requestId, started: performance.now() };
+    activePoll = poll;
     try {
-      const value = await rpc("state");
-      if (!busy && mutation === revision) install(value);
+      const value = await rpc("state", {}, poll.id);
+      if (activePoll === poll && !busy && mutation === revision) install(value);
     } catch (error) {
-      if (!snapshot) report(error.message);
+      if (activePoll === poll && !snapshot) report(error.message);
     } finally {
-      polling = false;
+      if (activePoll === poll) activePoll = null;
     }
   }
   async function saveTheme() {
@@ -1161,17 +1184,20 @@
   renderServerLists();
   renderOperations();
   window.atlasIsHidden = () => interfaceHidden;
-  window.atlasHidden = () => { interfaceHidden = true; releaseGlobe(); };
-  document.addEventListener("visibilitychange", () => {
-    if (document.hidden) releaseGlobe();
-    else if (!interfaceHidden && state.page === "home") scheduleDraw();
-  });
-  window.atlasShown = () => {
-    interfaceHidden = false;
+  function syncVisibility() {
+    syncPollTimer();
+    if (interfaceHidden || document.hidden) {
+      retirePoll();
+      releaseGlobe();
+      return;
+    }
     if (state.page === "home") scheduleDraw();
     void pollState();
     playIntro();
-  };
+  }
+  window.atlasHidden = () => { interfaceHidden = true; syncVisibility(); };
+  window.atlasShown = () => { interfaceHidden = false; syncVisibility(); };
+  document.addEventListener("visibilitychange", syncVisibility);
 
   app.addEventListener("click", event => {
     const button = event.target.closest("button");
@@ -1378,6 +1404,5 @@
     requestAnimationFrame(globePainted ? () => native("ui-ready") : waitForFirstDraw);
   });
   void pollState();
-  setInterval(pollState, 2500);
-  setInterval(() => { if (snapshot?.speedRunning || snapshot?.pingRunning || snapshot?.subscriptionRefreshing) void pollState(); }, 400);
+  syncPollTimer();
 })();

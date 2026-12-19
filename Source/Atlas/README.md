@@ -42,7 +42,7 @@
 
 ## Сборка из исходников
 
-Скачай архив `-source.zip` и распакуй переносимую сборку из того же релиза. Для сборки нужны Python, Rust и инструменты сборки Windows. Передай скрипту путь к папке `backend` из переносимой сборки.
+Скачай «Source code (zip)» или «Source code (tar.gz)» и распакуй архив. Код приложения находится в `Source/Atlas`. Отдельно распакуй переносимую сборку Windows x64 из того же релиза. Для сборки нужны Python, Rust и инструменты сборки Windows. Открой PowerShell в `Source/Atlas` и передай скрипту путь к папке `backend` из переносимой сборки.
 
 ```powershell
 .\build.ps1 -EngineAssetsDirectory 'C:\MorphocyteAtlas\backend'

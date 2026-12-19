@@ -105,59 +105,16 @@ fn startup_palette(catalog: &Value) -> (Value, wry::RGBA, u16) {
         palette["iconResource"].as_u64().unwrap_or(1) as u16)
 }
 
-#[cfg(feature = "native-router")]
-fn suspend_webview(view: &wry::WebView) {
-    use webview2_com::{TrySuspendCompletedHandler, Microsoft::Web::WebView2::Win32::ICoreWebView2_3};
-    use windows::core::{BOOL, Interface};
-    use wry::WebViewExtWindows;
-
-    if let Ok(core) = unsafe { view.controller().CoreWebView2() }
-        && let Ok(page) = core.cast::<ICoreWebView2_3>() {
-        let mut suspended = BOOL::default();
-        if unsafe { page.IsSuspended(&mut suspended) }.is_ok() && suspended.as_bool() { return; }
-        let handler = TrySuspendCompletedHandler::create(Box::new(|result, suspended| {
-            if result.is_ok() && suspended { trace("webview suspended"); }
-            else { trace("webview suspend deferred"); }
-            Ok(())
-        }));
-        if let Err(error) = unsafe { page.TrySuspend(&handler) } {
-            trace(&format!("webview suspend status: {}", error.code()));
-        }
-    }
-}
-
-#[cfg(feature = "native-router")]
-fn webview_memory_target(view: &wry::WebView, hidden: bool) {
-    use webview2_com::Microsoft::Web::WebView2::Win32::{
-        ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
-        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
-    };
-    use windows::core::Interface;
-    use wry::WebViewExtWindows;
-
-    // Older runtimes can still suspend without this optional interface.
-    if let Ok(core) = unsafe { view.controller().CoreWebView2() }
-        && let Ok(page) = core.cast::<ICoreWebView2_19>() {
-        let target = if hidden { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW }
-            else { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL };
-        let _ = unsafe { page.SetMemoryUsageTargetLevel(target) };
-    }
-}
-
 fn resume_interface(view: &wry::WebView) {
-    #[cfg(feature = "native-router")]
-    webview_memory_target(view, false);
     let _ = view.set_visible(true);
 }
 
 #[cfg(feature = "native-router")]
-fn pause_interface(view:&wry::WebView,poll:&Cell<Option<Instant>>) {
-    let _=view.evaluate_script("window.atlasHidden?.()");
-    if view.set_visible(false).is_ok() {
-        webview_memory_target(view, true);
-        suspend_webview(view);
-    }
-    poll.set(Some(Instant::now()+TRAY_POLL_INTERVAL));
+fn pause_interface(view: &wry::WebView, poll: &Cell<Option<Instant>>) {
+    // The page stops its timers and drops the map canvas. Keep it ready for tray restore.
+    let _ = view.evaluate_script("window.atlasHidden?.()");
+    let _ = view.set_visible(false);
+    poll.set(Some(Instant::now() + TRAY_POLL_INTERVAL));
 }
 
 fn park_window(window: &Window, _view: &wry::WebView, _tray_poll: &Cell<Option<Instant>>) {
@@ -308,8 +265,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         if closing.is_none() && tray_poll.get().is_some_and(|deadline| Instant::now() >= deadline) {
             tray_poll.set(Some(Instant::now() + TRAY_POLL_INTERVAL));
-            #[cfg(feature = "native-router")]
-            suspend_webview(&view);
             let _ = backend.send(json!({"id":TRAY_STATE_REQUEST,"op":"tray_state"}));
         }
         *control_flow = [closing, reveal_at, save_placement_at, tray_poll.get()].into_iter().flatten().min()
